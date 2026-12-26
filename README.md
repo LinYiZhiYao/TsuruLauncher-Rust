@@ -28,7 +28,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 | 维度 | [WPF 版 (`TsuruLauncher`)](https://github.com/LinYiZhiYao/TsuruLauncher) | **Rust 版 (`TsuruLauncher-Rust`)（当前仓库）** |
 |------|------|------|
 | **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
-| **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，单文件 ~11 MB 即点即用**（复用系统 WebView2） |
+| **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~4.8 MB**（复用系统 WebView2） |
 | **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
 | **同步版本** | `v1.2.0` | `v1.2.0` |
 | **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
@@ -108,8 +108,8 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 | 文件 | 说明 |
 |------|------|
-| `Tsuru-Launcher-Rust-v1.2.0-x64.exe` | **单文件直运行版（推荐）**：仅 ~11 MB，双击即用，无需安装、无需 .NET 运行时 |
-| `Tsuru-Rust-v1.2.0.zip` | **便携压缩包**：内含主程序与使用说明，解压即用，不写注册表 |
+| `Tsuru-Launcher-Rust-Setup-v1.2.0.exe` | **安装版（推荐）**：仅 ~4.8 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
+| `Tsuru-Rust-v1.2.0.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
 | `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
 
 **运行要求**：Windows 10 / 11（64 位），系统自带 Microsoft Edge WebView2 运行时（Windows 11 已预装；Windows 10 若缺失可从 [Microsoft 官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。
