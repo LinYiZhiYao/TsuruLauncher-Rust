@@ -1,0 +1,1405 @@
+use crate::core::ai_tools::{self, AiToolInfo};
+use crate::core::auth::{self, AccountKind};
+use crate::core::config::{self, InstanceProfile, LauncherConfig};
+use crate::core::crash::{self, CrashDiagnosis};
+use crate::core::java::{self, JavaRuntime};
+use crate::core::loader::{self, LoaderKind, LoaderVersionItem, UpdateCheckResult};
+use crate::core::minecraft::{self, LaunchRequest, LiveProcessBuffer, LocalInstance};
+use crate::core::modrinth::{
+    self, ProjectDetail, ProjectKind, ProjectVersion, ResourceSource, SearchFilter, SearchResult,
+};
+use crate::core::mods::{self, ContentSubTab, GenericContentItem, ModJarInfo, SavedWorld};
+use crate::core::mojang::{self, ManifestVersion};
+use crate::core::parity_services::{self, MinecraftNewsItem};
+use crate::core::quiz::{self, ExamPaper, PythonRunResult, QuizBank, QuizProgress};
+use crate::core::server_ping::{self, ServerStatus};
+use crate::core::skin;
+use crate::core::win_dialog;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use sysinfo::System;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct CliBootstrap {
+    pub page: Option<String>,
+    pub theme: Option<String>,
+    pub accent: Option<String>,
+    pub no_splash: bool,
+    pub splash_hold: bool,
+    pub open_account: bool,
+    pub home_grid: bool,
+    pub home_edit: bool,
+    pub skin_official: bool,
+    pub vs_tab: Option<String>,
+    pub lab_tool: Option<String>,
+    pub quiz_mode: Option<String>,
+    pub open_detail: bool,
+    pub open_palette: bool,
+    pub privacy: bool,
+    pub screenshot_path: Option<String>,
+    pub screenshot_delay_ms: u64,
+}
+
+pub struct AppState {
+    pub cfg: Mutex<LauncherConfig>,
+    pub quiz_bank: QuizBank,
+    pub quiz_progress: Mutex<QuizProgress>,
+    pub live_process: Mutex<Option<Arc<Mutex<LiveProcessBuffer>>>>,
+    pub live_pid: Mutex<Option<u32>>,
+    pub launch_logs: Mutex<Vec<String>>,
+    pub cli: CliBootstrap,
+    pub persist_config: bool,
+}
+
+impl AppState {
+    pub fn new(cli: CliBootstrap) -> Self {
+        let mut cfg = config::load_config();
+        let persist_config = cli.screenshot_path.is_none();
+        if let Some(ref t) = cli.theme {
+            cfg.theme_mode = t.clone();
+        }
+        if let Some(ref a) = cli.accent {
+            cfg.accent_color = a.clone();
+        }
+        if cli.home_grid {
+            cfg.home_minimal = false;
+        }
+        if cli.privacy {
+            cfg.privacy_mode = true;
+            cfg.background_image_path.clear();
+        }
+        Self {
+            cfg: Mutex::new(cfg),
+            quiz_bank: QuizBank::load(),
+            quiz_progress: Mutex::new(quiz::load_progress()),
+            live_process: Mutex::new(None),
+            live_pid: Mutex::new(None),
+            launch_logs: Mutex::new(vec![
+                "[Tsuru] Rust + Tauri v2 原生引擎初始化完成，等待启动游戏实例...".into(),
+            ]),
+            cli,
+            persist_config,
+        }
+    }
+
+    pub fn save_if_allowed(&self, cfg: &LauncherConfig) {
+        if self.persist_config {
+            config::save_config(cfg);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SkinDto {
+    pub name: String,
+    pub path: Option<String>,
+    pub is_official: bool,
+    pub is_account: bool,
+    pub is_current_account: bool,
+    pub default_slim: bool,
+    pub texture_data_url: String,
+    pub thumb_data_url: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct BootstrapPayload {
+    pub cfg: LauncherConfig,
+    pub total_ram_mb: u64,
+    pub used_ram_mb: u64,
+    pub os_accent_hex: Option<String>,
+    pub all_game_dirs: Vec<(String, String)>,
+    pub python_exe: Option<String>,
+    pub ai_tools: Vec<AiToolInfo>,
+    pub quiz_progress: QuizProgress,
+    pub quiz_total: usize,
+    pub quiz_real_count: usize,
+    pub running_pid: Option<u32>,
+    pub launch_logs: Vec<String>,
+    pub cli: CliBootstrap,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LocalEnvPayload {
+    pub instances: Vec<LocalInstance>,
+    pub javas: Vec<JavaRuntime>,
+    pub skins: Vec<SkinDto>,
+    pub worlds: Vec<SavedWorld>,
+    pub mods: Vec<ModJarInfo>,
+    pub wallpaper_data_url: Option<String>,
+    pub cache_bytes: u64,
+    pub selected_version: String,
+    pub all_game_dirs: Vec<(String, String)>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DetailPayload {
+    pub project: ProjectDetail,
+    pub versions: Vec<ProjectVersion>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CrashReportPayload {
+    pub diagnoses: Vec<CrashDiagnosis>,
+    pub key_exception: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchEventPayload {
+    pub pid: u32,
+    pub lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LaunchExitPayload {
+    pub exit_code: i32,
+    pub elapsed_secs: u64,
+    pub tail: String,
+}
+
+fn encode_rgba_png_data_url(w: u32, h: u32, rgba: &[u8]) -> String {
+    let mut out = Vec::with_capacity((w * h) as usize);
+    let enc = PngEncoder::new(&mut out);
+    if enc.write_image(rgba, w, h, ColorType::Rgba8.into()).is_ok() {
+        format!("data:image/png;base64,{}", B64.encode(&out))
+    } else {
+        String::new()
+    }
+}
+
+fn file_to_image_data_url(path: &Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        _ => "image/png",
+    };
+    Some(format!("data:{};base64,{}", mime, B64.encode(&bytes)))
+}
+
+fn build_skin_dtos(username: &str) -> Vec<SkinDto> {
+    skin::load_saved_skins(username)
+        .into_iter()
+        .map(|sk| {
+            let tex_url = sk
+                .png_bytes()
+                .ok()
+                .map(|b| format!("data:image/png;base64,{}", B64.encode(&b)))
+                .unwrap_or_default();
+            let (tw, th, ref tr) = sk.preview_rgba;
+            let thumb_url = encode_rgba_png_data_url(tw, th, tr);
+            SkinDto {
+                name: sk.name,
+                path: sk.path.map(|p| p.to_string_lossy().to_string()),
+                is_official: sk.is_official,
+                is_account: sk.is_account,
+                is_current_account: sk.is_current_account,
+                default_slim: sk.default_slim,
+                texture_data_url: tex_url,
+                thumb_data_url: thumb_url,
+            }
+        })
+        .collect()
+}
+
+fn resolve_game_dir(cfg: &LauncherConfig, instance_id: &str) -> PathBuf {
+    let mc_dir = PathBuf::from(&cfg.game_path);
+    if cfg.version_isolation && !instance_id.trim().is_empty() {
+        let vdir = mc_dir.join("versions").join(instance_id);
+        if vdir.is_dir() {
+            return vdir;
+        }
+    }
+    mc_dir
+}
+
+pub fn open_shell_target(target: impl AsRef<std::ffi::OsStr>) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("cmd")
+            .args(["/C", "start", ""])
+            .arg(target.as_ref())
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+}
+
+// ── 1. BOOTSTRAP, CONFIG & ENVIRONMENT ───────────────────────────────────────
+
+#[tauri::command]
+pub fn get_bootstrap(state: State<'_, AppState>) -> BootstrapPayload {
+    let mut sys = System::new();
+    sys.refresh_memory();
+    let cfg = state.cfg.lock().unwrap().clone();
+    let all_game_dirs = cfg.all_game_dirs();
+    BootstrapPayload {
+        cfg,
+        total_ram_mb: sys.total_memory() / (1024 * 1024),
+        used_ram_mb: sys.used_memory() / (1024 * 1024),
+        os_accent_hex: win_dialog::read_windows_accent_hex(),
+        all_game_dirs,
+        python_exe: quiz::detect_python_exe(),
+        ai_tools: ai_tools::probe_local_ai_tools(),
+        quiz_progress: state.quiz_progress.lock().unwrap().clone(),
+        quiz_total: state.quiz_bank.total_count(),
+        quiz_real_count: state.quiz_bank.real_exam_count(),
+        running_pid: *state.live_pid.lock().unwrap(),
+        launch_logs: state.launch_logs.lock().unwrap().clone(),
+        cli: state.cli.clone(),
+    }
+}
+
+#[tauri::command]
+pub async fn scan_local_env(state: State<'_, AppState>) -> Result<LocalEnvPayload, String> {
+    let cfg_snap = state.cfg.lock().unwrap().clone();
+    let game_path = PathBuf::from(&cfg_snap.game_path);
+    let username = cfg_snap.username.clone();
+    let bg_path = cfg_snap.background_image_path.clone();
+    let sel_ver = cfg_snap.selected_version.clone();
+    let iso = cfg_snap.version_isolation;
+
+    let res = tokio::task::spawn_blocking(move || {
+        let instances = minecraft::scan_local_instances(&game_path);
+        let javas = java::detect_java_runtimes(&game_path);
+        let skins = build_skin_dtos(&username);
+        let resolved_sel = if !sel_ver.is_empty()
+            && instances.iter().any(|i| !i.is_broken && i.id == sel_ver)
+        {
+            sel_ver
+        } else {
+            instances
+                .iter()
+                .find(|i| !i.is_broken)
+                .map(|i| i.id.clone())
+                .unwrap_or_default()
+        };
+        let eff_dir = if iso && !resolved_sel.is_empty() {
+            game_path.join("versions").join(&resolved_sel)
+        } else {
+            game_path.clone()
+        };
+        let mut worlds = mods::scan_recent_worlds(&eff_dir);
+        if worlds.is_empty() && eff_dir != game_path {
+            worlds = mods::scan_recent_worlds(&game_path);
+        }
+        let mut found_mods = mods::scan_mods_dir(&eff_dir.join("mods"));
+        if found_mods.is_empty() && eff_dir != game_path {
+            found_mods = mods::scan_mods_dir(&game_path.join("mods"));
+        }
+        let wp_data = if !bg_path.trim().is_empty() && Path::new(&bg_path).is_file() {
+            file_to_image_data_url(Path::new(&bg_path))
+        } else {
+            None
+        };
+        let cache_bytes = mods::disk_cache_size_bytes();
+        (instances, javas, skins, worlds, found_mods, wp_data, cache_bytes, resolved_sel)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let (instances, javas, skins, worlds, mods_list, wallpaper_data_url, cache_bytes, selected_version) = res;
+    let all_game_dirs = {
+        let mut g = state.cfg.lock().unwrap();
+        if !selected_version.is_empty() && g.selected_version != selected_version {
+            g.selected_version = selected_version.clone();
+            state.save_if_allowed(&g);
+        }
+        g.all_game_dirs()
+    };
+
+    Ok(LocalEnvPayload {
+        instances,
+        javas,
+        skins,
+        worlds,
+        mods: mods_list,
+        wallpaper_data_url,
+        cache_bytes,
+        selected_version,
+        all_game_dirs,
+    })
+}
+
+#[tauri::command]
+pub fn save_config(cfg: LauncherConfig, state: State<'_, AppState>) -> LauncherConfig {
+    let mut c = cfg;
+    c.sync_active_account_fields();
+    state.save_if_allowed(&c);
+    *state.cfg.lock().unwrap() = c.clone();
+    c
+}
+
+#[tauri::command]
+pub fn read_wallpaper_data_url(path: String) -> Option<String> {
+    if path.trim().is_empty() {
+        return None;
+    }
+    file_to_image_data_url(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn load_instance_profile(instance_id: String, state: State<'_, AppState>) -> InstanceProfile {
+    let cfg = state.cfg.lock().unwrap();
+    let vdir = PathBuf::from(&cfg.game_path).join("versions").join(&instance_id);
+    config::load_instance_profile(&vdir)
+}
+
+#[tauri::command]
+pub fn save_instance_profile(instance_id: String, profile: InstanceProfile, state: State<'_, AppState>) {
+    let cfg = state.cfg.lock().unwrap();
+    if state.persist_config {
+        let vdir = PathBuf::from(&cfg.game_path).join("versions").join(&instance_id);
+        config::save_instance_profile(&vdir, &profile);
+    }
+}
+
+#[tauri::command]
+pub async fn fetch_minecraft_news() -> Vec<MinecraftNewsItem> {
+    parity_services::fetch_minecraft_news().await
+}
+
+#[tauri::command]
+pub fn clear_disk_cache() -> Result<u64, String> {
+    mods::clear_disk_cache()
+}
+
+#[tauri::command]
+pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
+    loader::check_github_update("v1.2.0").await
+}
+
+#[tauri::command]
+pub fn open_external(target: String) {
+    open_shell_target(target);
+}
+
+#[tauri::command]
+pub async fn pick_file_dialog(title: String, filter: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || win_dialog::pick_file(&title, &filter))
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn pick_folder_dialog(description: String) -> Option<String> {
+    tokio::task::spawn_blocking(move || win_dialog::pick_folder(&description))
+        .await
+        .ok()
+        .flatten()
+        .map(|p| p.to_string_lossy().to_string())
+}
+
+// ── 2. MULTI-ACCOUNT & REAL AUTH (DPAPI ENCRYPTED) ───────────────────────────
+
+#[tauri::command]
+pub fn open_microsoft_auth_browser() -> String {
+    let url = auth::microsoft_authorize_url();
+    open_shell_target(&url);
+    url
+}
+
+#[tauri::command]
+pub async fn login_microsoft(raw_code_or_url: String, state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let acc = auth::complete_microsoft_login(&raw_code_or_url).await?;
+    let sync_acc = acc.clone();
+    let cfg_out = {
+        let mut g = state.cfg.lock().unwrap();
+        g.upsert_account(acc);
+        state.save_if_allowed(&g);
+        g.clone()
+    };
+    tokio::spawn(async move {
+        let _ = skin::fetch_account_skin(&sync_acc).await;
+    });
+    Ok(cfg_out)
+}
+
+#[tauri::command]
+pub async fn test_yggdrasil_server(url: String) -> Result<String, String> {
+    parity_services::test_yggdrasil_server(&url).await
+}
+
+#[tauri::command]
+pub async fn login_yggdrasil(
+    server: String,
+    username: String,
+    password: String,
+    state: State<'_, AppState>,
+) -> Result<LauncherConfig, String> {
+    let acc = auth::login_yggdrasil(&server, &username, &password).await?;
+    let sync_acc = acc.clone();
+    let cfg_out = {
+        let mut g = state.cfg.lock().unwrap();
+        g.upsert_account(acc);
+        state.save_if_allowed(&g);
+        g.clone()
+    };
+    tokio::spawn(async move {
+        let _ = skin::fetch_account_skin(&sync_acc).await;
+    });
+    Ok(cfg_out)
+}
+
+#[tauri::command]
+pub fn create_offline_account(username: String, state: State<'_, AppState>) -> Result<LauncherConfig, String> {
+    let acc = auth::create_offline_account(&username)?;
+    let mut g = state.cfg.lock().unwrap();
+    g.upsert_account(acc);
+    state.save_if_allowed(&g);
+    Ok(g.clone())
+}
+
+fn account_matches_key(a: &crate::core::auth::Account, raw_key: &str) -> bool {
+    let stripped = raw_key
+        .strip_prefix("ms:")
+        .or_else(|| raw_key.strip_prefix("ygg:"))
+        .or_else(|| raw_key.strip_prefix("off:"))
+        .unwrap_or(raw_key);
+    a.key().eq_ignore_ascii_case(raw_key)
+        || a.key().eq_ignore_ascii_case(stripped)
+        || (!a.uuid.is_empty() && a.uuid.eq_ignore_ascii_case(stripped))
+}
+
+#[tauri::command]
+pub fn switch_account(key: String, state: State<'_, AppState>) -> LauncherConfig {
+    let mut g = state.cfg.lock().unwrap();
+    if let Some(found) = g.accounts.iter().find(|a| account_matches_key(a, &key)) {
+        g.current_account_key = found.key();
+        g.sync_active_account_fields();
+        state.save_if_allowed(&g);
+    }
+    g.clone()
+}
+
+#[tauri::command]
+pub fn delete_account(key: String, state: State<'_, AppState>) -> LauncherConfig {
+    let mut g = state.cfg.lock().unwrap();
+    g.accounts.retain(|a| !account_matches_key(a, &key));
+    if !g.accounts.iter().any(|a| a.key().eq_ignore_ascii_case(&g.current_account_key)) {
+        g.current_account_key.clear();
+    }
+    g.sync_active_account_fields();
+    state.save_if_allowed(&g);
+    g.clone()
+}
+
+#[tauri::command]
+pub async fn export_accounts_dialog(state: State<'_, AppState>) -> Result<usize, String> {
+    let accounts = state.cfg.lock().unwrap().accounts.clone();
+    let out = tokio::task::spawn_blocking(|| {
+        win_dialog::save_file("导出账号备份", "JSON 文件 (*.json)|*.json", "tsuru_accounts_backup.json")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = out else { return Ok(0); };
+    parity_services::export_accounts_backup(&accounts, &path)
+}
+
+#[tauri::command]
+pub async fn import_accounts_dialog(state: State<'_, AppState>) -> Result<(LauncherConfig, usize), String> {
+    let inp = tokio::task::spawn_blocking(|| {
+        win_dialog::pick_file("导入账号备份", "JSON 文件 (*.json)|*.json")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(path) = inp else {
+        return Ok((state.cfg.lock().unwrap().clone(), 0));
+    };
+    let list = parity_services::import_accounts_backup(&path)?;
+    let n = list.len();
+    let mut g = state.cfg.lock().unwrap();
+    for acc in list {
+        g.upsert_account(acc);
+    }
+    state.save_if_allowed(&g);
+    Ok((g.clone(), n))
+}
+
+// ── 3. GAME LAUNCH, LIVE LOGS, MCLO.GS & SERVER PING ─────────────────────────
+
+#[tauri::command]
+pub async fn launch_instance(
+    version_id: String,
+    quick_play_server: Option<String>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(u32, String), String> {
+    let cfg = state.cfg.lock().unwrap().clone();
+    let mc_dir = PathBuf::from(&cfg.game_path);
+    let instances = minecraft::scan_local_instances(&mc_dir);
+    let inst = instances
+        .iter()
+        .find(|i| !i.is_broken && i.id == version_id)
+        .cloned()
+        .ok_or_else(|| format!("未找到有效版本: {}", version_id))?;
+
+    let javas = java::detect_java_runtimes(&mc_dir);
+    let prof = config::load_instance_profile(&inst.version_dir);
+    let chosen_java = if prof.custom_java && !prof.java_path.trim().is_empty() && Path::new(&prof.java_path).is_file() {
+        PathBuf::from(&prof.java_path)
+    } else if !cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file() {
+        PathBuf::from(&cfg.java_path)
+    } else if let Some(best) = java::pick_best_java(&javas, inst.required_java) {
+        best
+    } else {
+        return Err(format!(
+            "未找到适配 Java {} 的运行时，请在设置或版本设置中一键下载 Adoptium JRE",
+            inst.required_java
+        ));
+    };
+
+    let mut sys = System::new();
+    sys.refresh_memory();
+    let total_ram_mb = sys.total_memory() / (1024 * 1024);
+    let max_ram = if prof.custom_memory {
+        prof.max_ram_mb
+    } else if cfg.auto_memory {
+        ((total_ram_mb / 3).clamp(2048, 8192)) as u32
+    } else {
+        cfg.max_ram_mb
+    };
+
+    let req = LaunchRequest {
+        minecraft_dir: mc_dir,
+        version_id: inst.id.clone(),
+        java_path: chosen_java,
+        account: cfg.active_account(),
+        max_ram_mb: max_ram,
+        version_isolation: cfg.version_isolation,
+        use_generational_zgc: cfg.use_generational_zgc,
+        window_fullscreen: if prof.custom_window { prof.fullscreen } else { cfg.window_fullscreen },
+        window_maximize: if prof.custom_window { prof.maximize } else { cfg.window_maximize },
+        window_width: if prof.custom_window { prof.width } else { cfg.window_width },
+        window_height: if prof.custom_window { prof.height } else { cfg.window_height },
+        window_title: if prof.custom_window && !prof.window_title.trim().is_empty() {
+            prof.window_title.clone()
+        } else {
+            cfg.window_title.clone()
+        },
+        quick_play_server,
+        extra_jvm_args: if prof.custom_jvm_args { prof.jvm_args.clone() } else { cfg.extra_jvm_args.clone() },
+        extra_game_args: if !prof.extra_game_args.trim().is_empty() {
+            prof.extra_game_args.clone()
+        } else {
+            cfg.extra_game_args.clone()
+        },
+        env_vars: if prof.custom_env_vars { prof.env_vars.clone() } else { cfg.env_vars.clone() },
+        pre_launch_cmd: if prof.custom_hooks { prof.pre_launch_cmd.clone() } else { cfg.pre_launch_cmd.clone() },
+        post_exit_cmd: if prof.custom_hooks { prof.post_exit_cmd.clone() } else { cfg.post_exit_cmd.clone() },
+        hook_timeout_secs: if prof.custom_hooks { prof.hook_timeout_secs } else { cfg.hook_timeout_secs },
+    };
+
+    let outcome = minecraft::launch_instance(req).await?;
+    let pid = outcome.pid;
+    let preview = outcome.command_preview.clone();
+    let buf = outcome.log_buffer.clone();
+
+    {
+        let mut g = state.cfg.lock().unwrap();
+        g.selected_version = inst.id.clone();
+        g.total_launches += 1;
+        let now_unix = chrono::Utc::now().timestamp();
+        g.last_launch_unix = now_unix;
+        g.instance_last_played.insert(inst.id.clone(), now_unix);
+        if let Some(refreshed) = outcome.refreshed_account {
+            g.upsert_account(refreshed);
+        }
+        state.save_if_allowed(&g);
+    }
+    *state.live_pid.lock().unwrap() = Some(pid);
+    *state.live_process.lock().unwrap() = Some(buf.clone());
+    {
+        let mut logs = state.launch_logs.lock().unwrap();
+        logs.extend(outcome.initial_logs);
+    }
+
+    if cfg.launcher_visibility == "hide" {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.minimize();
+        }
+    } else if cfg.launcher_visibility == "close" {
+        if let Some(w) = app.get_webview_window("main") {
+            let _ = w.close();
+        }
+    }
+
+    // Background log stream & exit monitor pushing live events to WebView2!
+    let app_handle = app.clone();
+    tokio::spawn(async move {
+        let mut last_len = 0usize;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            let (new_lines, exited, exit_code, elapsed_secs, tail) = {
+                let g = buf.lock().unwrap();
+                let nl = if g.lines.len() > last_len {
+                    g.lines[last_len..].to_vec()
+                } else {
+                    Vec::new()
+                };
+                last_len = g.lines.len();
+                let tail = if g.exited {
+                    g.lines.iter().rev().take(28).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+                } else {
+                    String::new()
+                };
+                (nl, g.exited, g.exit_code.unwrap_or(0), g.elapsed_secs, tail)
+            };
+            if !new_lines.is_empty() {
+                if let Some(st) = app_handle.try_state::<AppState>() {
+                    let mut logs = st.launch_logs.lock().unwrap();
+                    logs.extend(new_lines.clone());
+                    if logs.len() > 3000 {
+                        let drop_n = logs.len() - 3000;
+                        logs.drain(0..drop_n);
+                    }
+                }
+                let _ = app_handle.emit("launch-log", LaunchEventPayload { pid, lines: new_lines });
+            }
+            if exited {
+                if let Some(st) = app_handle.try_state::<AppState>() {
+                    *st.live_pid.lock().unwrap() = None;
+                    *st.live_process.lock().unwrap() = None;
+                    let mut cfg = st.cfg.lock().unwrap();
+                    cfg.total_play_seconds += elapsed_secs;
+                    st.save_if_allowed(&cfg);
+                }
+                let _ = app_handle.emit("launch-exit", LaunchExitPayload { exit_code, elapsed_secs, tail });
+                break;
+            }
+        }
+    });
+
+    Ok((pid, preview))
+}
+
+#[tauri::command]
+pub fn clear_live_logs(state: State<'_, AppState>) {
+    state.launch_logs.lock().unwrap().clear();
+}
+
+#[tauri::command]
+pub async fn save_live_logs_dialog(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let text = state.launch_logs.lock().unwrap().join("\n");
+    let out = tokio::task::spawn_blocking(|| {
+        win_dialog::save_file("导出实时启动日志", "日志文件 (*.log)|*.log|文本 (*.txt)|*.txt", "tsuru_launch.log")
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if let Some(p) = out {
+        std::fs::write(&p, text).map_err(|e| e.to_string())?;
+        return Ok(Some(p.to_string_lossy().to_string()));
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+pub async fn upload_logs_mclogs(lines: Vec<String>) -> Result<String, String> {
+    parity_services::upload_log_to_mclogs(&lines).await
+}
+
+#[tauri::command]
+pub async fn upload_file_mclogs(path: String) -> Result<String, String> {
+    let lines: Vec<String> = std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())?
+        .lines()
+        .map(|l| l.to_string())
+        .collect();
+    parity_services::upload_log_to_mclogs(&lines).await
+}
+
+#[tauri::command]
+pub fn open_logs_dir() {
+    let dir = config::tsuru_appdata_dir().join("logs");
+    let _ = std::fs::create_dir_all(&dir);
+    open_shell_target(dir);
+}
+
+#[tauri::command]
+pub async fn ping_server(address: String) -> ServerStatus {
+    server_ping::ping_server(&address).await
+}
+
+// ── 4. RESOURCES (MODRINTH / CURSEFORGE), DETAIL, TRANSLATE & INSTALL ────────
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn search_resources(
+    source: String,
+    kind: String,
+    query: String,
+    category: String,
+    env: String,
+    game_version: String,
+    sort: String,
+    offset: usize,
+    limit: usize,
+    state: State<'_, AppState>,
+) -> Result<SearchResult, String> {
+    let (prefer_mcim, custom_api, cf_key) = {
+        let g = state.cfg.lock().unwrap();
+        (g.prefer_mcim_mirror, g.modrinth_api_url.clone(), g.curseforge_api_key.clone())
+    };
+    let src = if source.eq_ignore_ascii_case("curseforge") {
+        ResourceSource::CurseForge
+    } else {
+        ResourceSource::Modrinth
+    };
+    let pk = match kind.to_ascii_lowercase().as_str() {
+        "modpack" => ProjectKind::Modpack,
+        "resourcepack" => ProjectKind::ResourcePack,
+        "datapack" => ProjectKind::Datapack,
+        "shader" => ProjectKind::Shader,
+        _ => ProjectKind::Mod,
+    };
+    let filter = SearchFilter {
+        query,
+        category,
+        env,
+        game_version,
+        sort,
+        offset,
+    };
+    modrinth::search_projects_filtered(src, pk, filter, limit, prefer_mcim, &custom_api, &cf_key).await
+}
+
+#[tauri::command]
+pub async fn get_resource_detail(project_id: String, state: State<'_, AppState>) -> Result<DetailPayload, String> {
+    let (prefer_mcim, custom_api) = {
+        let g = state.cfg.lock().unwrap();
+        (g.prefer_mcim_mirror, g.modrinth_api_url.clone())
+    };
+    let (project, versions) = modrinth::fetch_project_detail_and_versions(&project_id, prefer_mcim, &custom_api).await?;
+    Ok(DetailPayload { project, versions })
+}
+
+#[tauri::command]
+pub async fn translate_text(text: String) -> Result<String, String> {
+    parity_services::translate_to_zh(&text).await
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn install_resource_file(
+    file_url: String,
+    filename: String,
+    kind: String,
+    instance_id: String,
+    to_instance: bool,
+    required_dep_ids: Vec<String>,
+    download_deps: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (cfg, prefer_mcim, custom_api) = {
+        let g = state.cfg.lock().unwrap();
+        (g.clone(), g.prefer_mcim_mirror, g.modrinth_api_url.clone())
+    };
+    let pk = match kind.to_ascii_lowercase().as_str() {
+        "modpack" => ProjectKind::Modpack,
+        "resourcepack" => ProjectKind::ResourcePack,
+        "datapack" => ProjectKind::Datapack,
+        "shader" => ProjectKind::Shader,
+        _ => ProjectKind::Mod,
+    };
+    let target_dir = if to_instance {
+        resolve_game_dir(&cfg, &instance_id)
+    } else {
+        dirs::download_dir().unwrap_or_else(|| config::tsuru_appdata_dir().join("downloads"))
+    };
+    let path = modrinth::install_specific_file(&file_url, &filename, pk, &target_dir, prefer_mcim).await?;
+    let mut deps_ok = 0usize;
+    if to_instance && download_deps {
+        for dep_id in required_dep_ids.iter().take(6) {
+            if modrinth::install_latest_file(dep_id, ProjectKind::Mod, &target_dir, prefer_mcim, &custom_api)
+                .await
+                .is_ok()
+            {
+                deps_ok += 1;
+            }
+        }
+    }
+    if deps_ok > 0 {
+        Ok(format!("{}（已自动拉取 {} 个前置依赖）", path.display(), deps_ok))
+    } else {
+        Ok(path.display().to_string())
+    }
+}
+
+#[tauri::command]
+pub async fn import_mrpack_cmd(path: Option<String>, state: State<'_, AppState>) -> Result<(String, usize), String> {
+    let picked = match path {
+        Some(p) => Some(PathBuf::from(p)),
+        None => tokio::task::spawn_blocking(|| {
+            win_dialog::pick_file("导入 Modrinth 整合包 (.mrpack)", "Modrinth 整合包 (*.mrpack)|*.mrpack")
+        })
+        .await
+        .map_err(|e| e.to_string())?,
+    };
+    let Some(mrpack_path) = picked else {
+        return Err("已取消导入".into());
+    };
+    let (mc_dir, prefer_mcim) = {
+        let g = state.cfg.lock().unwrap();
+        (PathBuf::from(&g.game_path), g.prefer_mcim_mirror)
+    };
+    let (pack_name, count) = mods::import_mrpack(&mrpack_path, &mc_dir, prefer_mcim).await?;
+    {
+        let mut g = state.cfg.lock().unwrap();
+        g.selected_version = pack_name.clone();
+        state.save_if_allowed(&g);
+    }
+    Ok((pack_name, count))
+}
+
+// ── 5. DOWNLOAD / INSTANCES / LOADER / ACTIONS ───────────────────────────────
+
+#[tauri::command]
+pub async fn fetch_version_manifest(state: State<'_, AppState>) -> Result<Vec<ManifestVersion>, String> {
+    let prefer_mirror = state.cfg.lock().unwrap().download_source != "official";
+    mojang::fetch_version_manifest(prefer_mirror).await
+}
+
+#[tauri::command]
+pub async fn fetch_loader_versions(
+    mc_version: String,
+    kind: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<LoaderVersionItem>, String> {
+    let use_bmcl = state.cfg.lock().unwrap().download_source != "official";
+    match kind.to_ascii_lowercase().as_str() {
+        "fabric" => loader::fetch_fabric_versions(&mc_version, use_bmcl).await,
+        "forge" => loader::fetch_forge_versions(&mc_version).await,
+        "neoforge" => loader::fetch_neoforge_versions(&mc_version).await,
+        "quilt" => loader::fetch_quilt_versions(&mc_version).await,
+        "optifine" => loader::fetch_optifine_versions(&mc_version).await,
+        _ => Ok(Vec::new()),
+    }
+}
+
+#[tauri::command]
+pub async fn install_instance_cmd(
+    mv: ManifestVersion,
+    kind: String,
+    loader_version: String,
+    custom_name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (mc_dir, use_bmcl, java_cfg) = {
+        let g = state.cfg.lock().unwrap();
+        (PathBuf::from(&g.game_path), g.download_source != "official", g.java_path.clone())
+    };
+    let lk = match kind.to_ascii_lowercase().as_str() {
+        "fabric" => LoaderKind::Fabric,
+        "forge" => LoaderKind::Forge,
+        "neoforge" => LoaderKind::NeoForge,
+        "quilt" => LoaderKind::Quilt,
+        "optifine" => LoaderKind::OptiFine,
+        _ => LoaderKind::Vanilla,
+    };
+    let java_path = if !java_cfg.trim().is_empty() && Path::new(&java_cfg).is_file() {
+        PathBuf::from(java_cfg)
+    } else {
+        let javas = java::detect_java_runtimes(&mc_dir);
+        java::pick_best_java(&javas, 17).unwrap_or_default()
+    };
+
+    let installed_id = match lk {
+        LoaderKind::Vanilla => mojang::install_vanilla_version(&mv, &mc_dir, use_bmcl, &custom_name).await?,
+        LoaderKind::Fabric => loader::install_fabric_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
+        LoaderKind::Forge => loader::install_forge_instance(&mv, &loader_version, &mc_dir, &java_path, use_bmcl).await?,
+        LoaderKind::OptiFine => loader::install_optifine_instance(&mv, &loader_version, &mc_dir, use_bmcl).await?,
+        LoaderKind::NeoForge | LoaderKind::Quilt => {
+            mojang::install_vanilla_version(&mv, &mc_dir, use_bmcl, &custom_name).await?
+        }
+    };
+    {
+        let mut g = state.cfg.lock().unwrap();
+        g.selected_version = installed_id.clone();
+        state.save_if_allowed(&g);
+    }
+    Ok(installed_id)
+}
+
+#[tauri::command]
+pub fn clone_instance_cmd(src_id: String, new_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let mc_dir = PathBuf::from(&state.cfg.lock().unwrap().game_path);
+    mods::clone_instance(&mc_dir, &src_id, &new_id)
+}
+
+#[tauri::command]
+pub fn delete_instance_cmd(instance_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let mc_dir = PathBuf::from(&state.cfg.lock().unwrap().game_path);
+    mods::delete_instance(&mc_dir, &instance_id)
+}
+
+#[tauri::command]
+pub async fn create_desktop_shortcut_cmd(instance_id: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || win_dialog::create_desktop_shortcut(&instance_id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_instance_mrpack_cmd(instance_id: String, mc_version: String, state: State<'_, AppState>) -> Result<usize, String> {
+    let inst_dir = {
+        let g = state.cfg.lock().unwrap();
+        PathBuf::from(&g.game_path).join("versions").join(&instance_id)
+    };
+    let default_name = format!("{}.mrpack", instance_id);
+    let out = tokio::task::spawn_blocking(move || {
+        win_dialog::save_file("导出为 Modrinth 整合包", "Modrinth 整合包 (*.mrpack)|*.mrpack", &default_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(out_path) = out else { return Ok(0); };
+    parity_services::export_instance_mrpack(&inst_dir, &instance_id, &mc_version, &out_path)
+}
+
+// ── 6. VERSION SETTINGS (6 CONTENT SUB-TABS + MOD UPDATER + ADOPTIUM JRE) ────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ContentScanPayload {
+    pub mods: Vec<ModJarInfo>,
+    pub generic: Vec<GenericContentItem>,
+}
+
+#[tauri::command]
+pub async fn scan_instance_content(
+    instance_id: String,
+    sub_tab: String,
+    state: State<'_, AppState>,
+) -> Result<ContentScanPayload, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        let sub = match sub_tab.to_ascii_lowercase().as_str() {
+            "resourcepacks" => ContentSubTab::ResourcePacks,
+            "shaderpacks" => ContentSubTab::ShaderPacks,
+            "worlds" => ContentSubTab::Worlds,
+            "screenshots" => ContentSubTab::Screenshots,
+            "logs" => ContentSubTab::Logs,
+            _ => ContentSubTab::Mods,
+        };
+        if sub == ContentSubTab::Mods {
+            ContentScanPayload {
+                mods: mods::scan_mods_dir(&gdir.join("mods")),
+                generic: Vec::new(),
+            }
+        } else {
+            ContentScanPayload {
+                mods: Vec::new(),
+                generic: mods::scan_generic_content(&gdir, sub),
+            }
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn toggle_content_file(path: String) -> Result<String, String> {
+    mods::toggle_mod_enabled(Path::new(&path)).map(|p| p.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub fn delete_content_file(path: String) -> Result<(), String> {
+    mods::delete_content_path(Path::new(&path))
+}
+
+#[tauri::command]
+pub async fn check_and_update_mods_cmd(
+    instance_id: String,
+    mc_version: String,
+    loader: String,
+    state: State<'_, AppState>,
+) -> Result<(usize, usize), String> {
+    let (mods_dir, prefer_mcim) = {
+        let g = state.cfg.lock().unwrap();
+        (resolve_game_dir(&g, &instance_id).join("mods"), g.prefer_mcim_mirror)
+    };
+    parity_services::check_and_update_mods(&mods_dir, &mc_version, &loader, prefer_mcim).await
+}
+
+#[tauri::command]
+pub async fn install_adoptium_java_cmd(major: u32, state: State<'_, AppState>) -> Result<String, String> {
+    let path = parity_services::download_adoptium_java(major).await?;
+    let s = path.to_string_lossy().to_string();
+    {
+        let mut g = state.cfg.lock().unwrap();
+        g.java_path = s.clone();
+        state.save_if_allowed(&g);
+    }
+    Ok(s)
+}
+
+// ── 7. SKIN SELECTOR (THREE.JS WEBGL 3D + MOJANG UPLOAD + RECYCLE BIN) ───────
+
+#[tauri::command]
+pub async fn get_skins_cmd(state: State<'_, AppState>) -> Result<Vec<SkinDto>, String> {
+    let username = state.cfg.lock().unwrap().username.clone();
+    tokio::task::spawn_blocking(move || build_skin_dtos(&username))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn import_skin_cmd(path: Option<String>) -> Result<String, String> {
+    let picked = match path {
+        Some(p) => Some(PathBuf::from(p)),
+        None => tokio::task::spawn_blocking(|| {
+            win_dialog::pick_file("导入 Minecraft 皮肤 (.png)", "PNG 图片 (*.png)|*.png")
+        })
+        .await
+        .map_err(|e| e.to_string())?,
+    };
+    let Some(src) = picked else { return Err("已取消选择".into()); };
+    let dest = skin::import_skin_file(&src)?;
+    Ok(dest.file_name().unwrap_or_default().to_string_lossy().to_string())
+}
+
+#[tauri::command]
+pub async fn upload_skin_to_account_cmd(
+    skin_name: String,
+    slim: bool,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let acc = state.cfg.lock().unwrap().active_account();
+    let username = acc.username.clone();
+    let skins = skin::load_saved_skins(&username);
+    let sk = skins
+        .into_iter()
+        .find(|s| s.name == skin_name)
+        .ok_or_else(|| format!("未找到皮肤 {}", skin_name))?;
+    let bytes = sk.png_bytes()?;
+    if acc.kind == AccountKind::Microsoft {
+        let msg = parity_services::upload_skin_to_mojang(&acc.access_token, bytes.clone(), slim).await?;
+        let _ = skin::save_account_skin_backup(&username, &bytes).await;
+        Ok(msg)
+    } else {
+        let p = skin::save_account_skin_backup(&username, &bytes).await?;
+        Ok(format!("已本地应用到当前账号（{}）", p.display()))
+    }
+}
+
+#[tauri::command]
+pub async fn sync_account_skin_cmd(state: State<'_, AppState>) -> Result<bool, String> {
+    let acc = state.cfg.lock().unwrap().active_account();
+    let (_, slim) = skin::fetch_account_skin(&acc).await?;
+    {
+        let mut g = state.cfg.lock().unwrap();
+        g.skin_slim = slim;
+        state.save_if_allowed(&g);
+    }
+    Ok(slim)
+}
+
+#[tauri::command]
+pub fn delete_skin_cmd(path: String) -> Result<(), String> {
+    skin::delete_skin_to_recycle_bin(Path::new(&path))
+}
+
+#[tauri::command]
+pub fn edit_skin_external_cmd(path: String) {
+    win_dialog::open_with_default_app(Path::new(&path));
+}
+
+// ── 8. LAB (8 TOOLS + 620-Q NCRE PYTHON EXAM ENGINE) ─────────────────────────
+
+#[tauri::command]
+pub fn analyze_crash_cmd(raw: String) -> CrashReportPayload {
+    CrashReportPayload {
+        diagnoses: crash::analyze_crash_log(&raw),
+        key_exception: crash::extract_key_exception_line(&raw),
+    }
+}
+
+#[tauri::command]
+pub async fn read_text_file_dialog() -> Option<String> {
+    tokio::task::spawn_blocking(|| {
+        win_dialog::pick_file("选择崩溃报告或日志文件", "日志 (*.log;*.txt)|*.log;*.txt")
+            .and_then(|p| std::fs::read_to_string(p).ok())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+#[tauri::command]
+pub fn offline_uuid_cmd(username: String) -> String {
+    minecraft::offline_uuid(&username)
+}
+
+#[tauri::command]
+pub async fn probe_ai_tools_cmd(check_updates: bool) -> Vec<AiToolInfo> {
+    if check_updates {
+        ai_tools::check_ai_tools_updates().await
+    } else {
+        ai_tools::probe_local_ai_tools()
+    }
+}
+
+#[tauri::command]
+pub fn launch_ai_tool_cmd(key: String) -> Result<String, String> {
+    let tools = ai_tools::probe_local_ai_tools();
+    let t = tools.iter().find(|x| x.key == key).ok_or("未找到该工具")?;
+    ai_tools::launch_ai_tool(t)
+}
+
+#[tauri::command]
+pub fn install_ai_tool_cmd(key: String) -> Result<String, String> {
+    let tools = ai_tools::probe_local_ai_tools();
+    let t = tools.iter().find(|x| x.key == key).ok_or("未找到该工具")?;
+    ai_tools::install_or_update_ai_tool(t)
+}
+
+#[tauri::command]
+pub fn create_ai_shortcuts_cmd() -> Result<usize, String> {
+    let tools = ai_tools::probe_local_ai_tools();
+    ai_tools::create_ai_tool_shortcuts(&tools)
+}
+
+#[tauri::command]
+pub fn get_quiz_bank_cmd(state: State<'_, AppState>) -> serde_json::Value {
+    let prog = state.quiz_progress.lock().unwrap().clone();
+    serde_json::json!({
+        "bank": &state.quiz_bank,
+        "progress": prog,
+    })
+}
+
+#[tauri::command]
+pub fn record_quiz_choice_cmd(question_id: String, ok: bool, state: State<'_, AppState>) -> QuizProgress {
+    let mut prog = state.quiz_progress.lock().unwrap();
+    if let Some(q) = state.quiz_bank.choices.iter().find(|q| q.id == question_id) {
+        prog.record_choice(q, ok);
+        quiz::save_progress(&prog);
+    }
+    prog.clone()
+}
+
+#[tauri::command]
+pub fn toggle_code_mastered_cmd(question_id: String, state: State<'_, AppState>) -> QuizProgress {
+    let mut prog = state.quiz_progress.lock().unwrap();
+    if !prog.mastered_code_ids.remove(&question_id) {
+        prog.mastered_code_ids.insert(question_id);
+    }
+    quiz::save_progress(&prog);
+    prog.clone()
+}
+
+#[tauri::command]
+pub fn remove_wrong_id_cmd(question_id: String, state: State<'_, AppState>) -> QuizProgress {
+    let mut prog = state.quiz_progress.lock().unwrap();
+    prog.wrong_ids.retain(|x| x != &question_id);
+    quiz::save_progress(&prog);
+    prog.clone()
+}
+
+#[tauri::command]
+pub fn clear_wrong_book_cmd(state: State<'_, AppState>) -> QuizProgress {
+    let mut prog = state.quiz_progress.lock().unwrap();
+    prog.wrong_ids.clear();
+    quiz::save_progress(&prog);
+    prog.clone()
+}
+
+#[tauri::command]
+pub fn reset_quiz_progress_cmd(state: State<'_, AppState>) -> (QuizProgress, Option<String>) {
+    let bak = quiz::reset_progress_with_backup().map(|p| p.to_string_lossy().to_string());
+    let mut prog = state.quiz_progress.lock().unwrap();
+    *prog = QuizProgress::default();
+    (prog.clone(), bak)
+}
+
+#[tauri::command]
+pub async fn run_python_code_cmd(code: String, stdin_text: String, expected_output: String) -> PythonRunResult {
+    quiz::run_python_code(&code, &stdin_text, &expected_output).await
+}
+
+#[tauri::command]
+pub fn generate_exam_paper_cmd(state: State<'_, AppState>) -> ExamPaper {
+    ExamPaper::generate(&state.quiz_bank)
+}
+
+#[tauri::command]
+pub fn submit_exam_paper_cmd(mut paper: ExamPaper, state: State<'_, AppState>) -> (ExamPaper, QuizProgress) {
+    let mut prog = state.quiz_progress.lock().unwrap();
+    paper.submit(&mut prog);
+    quiz::save_progress(&prog);
+    (paper, prog.clone())
+}
+
+// ── 9. GLOBAL FILE DROP HANDLER ──────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileDropOutcome {
+    pub kind: String,
+    pub message: String,
+}
+
+#[tauri::command]
+pub async fn handle_file_drop_cmd(paths: Vec<String>, state: State<'_, AppState>) -> Result<FileDropOutcome, String> {
+    let Some(first) = paths.first() else {
+        return Err("没有接收到文件".into());
+    };
+    let p = PathBuf::from(first);
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    if ext == "png" {
+        let dest = skin::import_skin_file(&p)?;
+        return Ok(FileDropOutcome {
+            kind: "skin".into(),
+            message: format!("皮肤已导入：{}", dest.file_name().unwrap_or_default().to_string_lossy()),
+        });
+    }
+    if ext == "mrpack" {
+        let (mc_dir, prefer_mcim) = {
+            let g = state.cfg.lock().unwrap();
+            (PathBuf::from(&g.game_path), g.prefer_mcim_mirror)
+        };
+        let (pack, n) = mods::import_mrpack(&p, &mc_dir, prefer_mcim).await?;
+        {
+            let mut g = state.cfg.lock().unwrap();
+            g.selected_version = pack.clone();
+            state.save_if_allowed(&g);
+        }
+        return Ok(FileDropOutcome {
+            kind: "mrpack".into(),
+            message: format!("整合包 {} 导入完成（{} 个文件）", pack, n),
+        });
+    }
+    if ext == "jar" || ext == "zip" {
+        let mods_dir = {
+            let g = state.cfg.lock().unwrap();
+            resolve_game_dir(&g, &g.selected_version).join("mods")
+        };
+        std::fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
+        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("mod.jar").to_string();
+        std::fs::copy(&p, mods_dir.join(&fname)).map_err(|e| e.to_string())?;
+        return Ok(FileDropOutcome {
+            kind: "mod".into(),
+            message: format!("已安装到 mods/{}", fname),
+        });
+    }
+    Err(format!("不支持的文件格式 .{}（请拖入 .png / .mrpack / .jar / .zip）", ext))
+}
+
+// ── 10. GPU WINDOW CAPTURE (FOR 1:1 VISUAL PARITY VERIFICATION) ──────────────
+
+#[tauri::command]
+pub fn capture_window_png_cmd(app: AppHandle, path: String) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        let win = app.get_webview_window("main").ok_or("找不到主窗口")?;
+        let hwnd = win.hwnd().map_err(|e| e.to_string())?.0 as isize;
+
+        #[repr(C)]
+        struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+        #[repr(C)]
+        struct BitmapInfoHeader {
+            bi_size: u32,
+            bi_width: i32,
+            bi_height: i32,
+            bi_planes: u16,
+            bi_bit_count: u16,
+            bi_compression: u32,
+            bi_size_image: u32,
+            bi_x_pels_per_meter: i32,
+            bi_y_pels_per_meter: i32,
+            bi_clr_used: u32,
+            bi_clr_important: u32,
+        }
+        #[link(name = "user32")]
+        extern "system" {
+            fn GetWindowRect(hwnd: isize, rect: *mut Rect) -> i32;
+            fn GetWindowDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+            fn PrintWindow(hwnd: isize, hdc_blt: isize, n_flags: u32) -> i32;
+        }
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateCompatibleDC(hdc: isize) -> isize;
+            fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+            fn SelectObject(hdc: isize, h: isize) -> isize;
+            fn DeleteObject(ho: isize) -> i32;
+            fn DeleteDC(hdc: isize) -> i32;
+            fn GetDIBits(
+                hdc: isize, hbm: isize, start: u32, c_lines: u32,
+                lpv_bits: *mut u8, lpbmi: *mut BitmapInfoHeader, usage: u32,
+            ) -> i32;
+        }
+
+        let mut rect = Rect { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe {
+            if GetWindowRect(hwnd, &mut rect) == 0 {
+                return Err("GetWindowRect 失败".into());
+            }
+        }
+        let w = (rect.right - rect.left).max(1) as u32;
+        let h = (rect.bottom - rect.top).max(1) as u32;
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+
+        unsafe {
+            let hdc_win = GetWindowDC(hwnd);
+            let hdc_mem = CreateCompatibleDC(hdc_win);
+            let hbm = CreateCompatibleBitmap(hdc_win, w as i32, h as i32);
+            let old = SelectObject(hdc_mem, hbm);
+            // PW_RENDERFULLCONTENT = 2 captures DirectComposition / WebView2 GPU frames!
+            let _ = PrintWindow(hwnd, hdc_mem, 2);
+
+            let mut bmi = BitmapInfoHeader {
+                bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
+                bi_width: w as i32,
+                bi_height: -(h as i32), // top-down
+                bi_planes: 1,
+                bi_bit_count: 32,
+                bi_compression: 0, // BI_RGB
+                bi_size_image: 0,
+                bi_x_pels_per_meter: 0,
+                bi_y_pels_per_meter: 0,
+                bi_clr_used: 0,
+                bi_clr_important: 0,
+            };
+            let _ = GetDIBits(hdc_mem, hbm, 0, h, bgra.as_mut_ptr(), &mut bmi, 0);
+            SelectObject(hdc_mem, old);
+            DeleteObject(hbm);
+            DeleteDC(hdc_mem);
+            ReleaseDC(hwnd, hdc_win);
+        }
+
+        // Convert BGRA -> RGBA (opaque alpha for clean PNG screenshot)
+        for px in bgra.chunks_exact_mut(4) {
+            px.swap(0, 2);
+            px[3] = 255;
+        }
+
+        let out = PathBuf::from(&path);
+        if let Some(parent) = out.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let file = std::fs::File::create(&out).map_err(|e| e.to_string())?;
+        PngEncoder::new(file)
+            .write_image(&bgra, w, h, ColorType::Rgba8.into())
+            .map_err(|e| e.to_string())?;
+
+        let _ = win.close();
+        return Ok(path);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, path);
+        Err("仅支持 Windows 截图".into())
+    }
+}

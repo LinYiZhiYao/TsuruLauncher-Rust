@@ -1,0 +1,33 @@
+[package]
+name = "tsuru-launcher"
+version = "1.2.0"
+edition = "2021"
+description = "Tsuru Launcher — Rust + Tauri v2 iOS 26 Liquid Glass Minecraft Launcher"
+license = "GPL-3.0-or-later"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["devtools"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "io-util", "time", "fs", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+md-5 = "0.10"
+hex = "0.4"
+dirs = "5"
+chrono = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
+walkdir = "2"
+sysinfo = "0.32"
+winreg = "0.52"
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"

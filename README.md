@@ -1,0 +1,205 @@
+<div align="center">
+
+# Tsuru Launcher · Rust
+
+**Minecraft 启动器（Rust + Tauri v2 重构版）· 动效优先**
+
+Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
+
+[![Release](https://img.shields.io/github/v/release/LinYiZhiYao/TsuruLauncher-Rust?style=flat-square&label=release)](https://github.com/LinYiZhiYao/TsuruLauncher-Rust/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/LinYiZhiYao/TsuruLauncher-Rust/total?style=flat-square)](https://github.com/LinYiZhiYao/TsuruLauncher-Rust/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%2B-0078D4?style=flat-square&logo=windows)](https://github.com/LinYiZhiYao/TsuruLauncher-Rust/releases/latest)
+[![Rust](https://img.shields.io/badge/Rust-Tauri%20v2-CE422B?style=flat-square&logo=rust)](https://v2.tauri.app/)
+[![License](https://img.shields.io/github/license/LinYiZhiYao/TsuruLauncher-Rust?style=flat-square)](LICENSE)
+
+[![WPF 原版](https://img.shields.io/badge/姊妹仓库-WPF%20%2F%20.NET%208%20版-10B981?style=flat-square&logo=dotnet)](https://github.com/LinYiZhiYao/TsuruLauncher)
+[![Rust 版](https://img.shields.io/badge/当前仓库-Rust%20%2B%20Tauri%20v2%20版-CE422B?style=flat-square&logo=rust)](https://github.com/LinYiZhiYao/TsuruLauncher-Rust)
+
+[双版本索引](#双版本同步维护索引) · [下载](#下载) · [界面](#界面) · [设计](#设计) · [从源码构建](#从源码构建) · [版本历史](#版本历史)
+
+</div>
+
+---
+
+## 双版本同步维护索引
+
+**Tsuru Launcher** 采用 **WPF (.NET 8)** 与 **Rust + Tauri v2** 双线同步维护，功能矩阵、iOS 26 液态玻璃美学、动效曲线与 Release 版本号保持完全一致，且两版配置文件互相隔离，可在同一台电脑上放心并存：
+
+| 维度 | [WPF 版 (`TsuruLauncher`)](https://github.com/LinYiZhiYao/TsuruLauncher) | **Rust 版 (`TsuruLauncher-Rust`)（当前仓库）** |
+|------|------|------|
+| **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
+| **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，单文件 ~11 MB 即点即用**（复用系统 WebView2） |
+| **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
+| **同步版本** | `v1.2.0` | `v1.2.0` |
+| **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
+
+---
+
+## 这是什么
+
+**Tsuru Launcher** 的全量 **Rust + Tauri v2** 原生重写版本。
+
+微软正版 OAuth / 第三方外置登录 (Yggdrasil + `authlib-injector`) / 离线 RFC 4122 账号 + Windows DPAPI 凭据加密、多实例与版本隔离、Fabric / Forge / NeoForge / Quilt / OptiFine 全加载器安装、Modrinth / CurseForge + 国内 MCIM 镜像双源容灾、`.mrpack` 整合包拖放导入导出、Three.js 3D 皮肤实时预览与 Mojang 皮肤上传、实时启动日志 + `mclo.gs` 脱敏分享、实验室 8 大离线工具 + 620 题 NCRE 二级 Python 刷题与模拟考 —— 全部由原生 Rust 后端异步驱动。
+
+与 WPF 版一样，真正下狠功的是**手感与光学质感**：
+
+- **全站 19 点谐振弹簧动效引擎**（`dist/motion.js`）：逐帧移植自原版 `SpringEase.cs`（28 采样点 CSS `linear(...)` 谐振曲线），左栏滑块拉伸、全站分段胶囊 FLIP 滑动、右侧筛选栏 **X+Y 双轴斜向飞跃**、两拍重叠页面转场、弹窗/Toast 真实反向退场、惯性丝滑滚轮，全程无硬切。
+- **全自绘 iOS 26 液态玻璃控件**：零原生 Windows `<select>` 下拉框，全部替换为毛玻璃悬浮菜单（视口边缘自动上下翻转 + 弹簧弹出）；主按钮与胶囊采用 2026 高定缎面光学梯度与双层光标镜面追光。
+
+## 界面
+
+**启动预加载页** — 美西螈风格自适应开屏预加载，并行初始化本地实例、Java 运行时、3D 皮肤、官方新闻与热门资源缓存，进主界面即刻零卡顿
+
+![启动预加载页](docs/screenshots/splash.png)
+
+**极简首页（翡玉绿 · 浅色）** — 一体化无缝液态玻璃壳层、2026 缎面光学按钮、`Ctrl+K` 快捷命令、服务器实时探测直连、游玩洞察与 Minecraft 官方新闻
+
+![首页](docs/screenshots/home.png)
+
+**极简首页（曜石黑 · 深色瓷白）** — Apple / Vercel 级极简单色「曜石黑」预设（浅色缎面黑 / 深色陶瓷白），全站按钮、开关与滑块自动感知对比度
+
+![曜石黑深色主页](docs/screenshots/home-obsidian-dark.png)
+
+**信息主页（网格模式 · 深色）** — 8 大可编辑小组件网格（置顶实例、快捷启动、当前账号、游玩统计、最近世界、新闻、Java、服务器直连），支持半宽/整行切换、撤销与紧凑模式
+
+![信息主页](docs/screenshots/dashboard-dark.png)
+
+**版本设置（美西螈风格 6 栏侧边栏）** — 通用 / 安装 / 内容与 Mod / 游戏窗口 / Java 及内存 / 启动准备六大独立模块，内置双色内存可视化条、更新渠道双轴芯片、实例克隆、桌面快捷方式与 `.mrpack` 导出
+
+![版本设置](docs/screenshots/version-settings.png)
+
+**资源站 & 右栏 2 轴筛选** — Modrinth / CurseForge + 国内 MCIM 镜像，3 列紧凑卡片 +「热门 / 最新」双精选区块，自绘液态玻璃下拉框与右侧 18 类别 **X+Y 双轴斜向滑动筛选芯片**
+
+![资源站](docs/screenshots/resources.png)
+
+**实例库** — 分段胶囊筛选、搜索过滤、一键克隆 / 快捷方式 / 加载器 / 设置 / 启动，以及全毛玻璃创建实例向导
+
+![实例库](docs/screenshots/download.png)
+
+**皮肤选择器** — Three.js WebGL 3D 角色实时预览（支持拖动旋转、正背面切换、Slim/Classic 切换、64×64 PNG 拖放导入与正版账号上传同步）
+
+![皮肤选择器](docs/screenshots/skin.png)
+
+**实验室** — 8 大本地离线工具（崩溃日志分析、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考）
+
+![实验室](docs/screenshots/lab.png)
+
+**设置** — 浅色 / 深色 / OLED 纯黑三模式、8 组现代珠宝强调色单行排布、GPU 实时背景高斯模糊、液态玻璃通透度调节、镜面追光开关、隐私模式（自动脱敏用户名与本地路径）与 DPAPI 加密账号导入导出
+
+![设置](docs/screenshots/settings.png)
+
+## 设计
+
+### 动效体系（`dist/motion.js`）
+
+- **真实谐振弹簧曲线**：从 WPF `SpringEase.cs` 的阻尼简谐方程（`stiffness / damping / mass`）精确采样 28 点生成 `linear(...)`，分别提供 `SPRING_SNAPPY`、`SPRING_BOUNCY` 与 `AxolotlMotion` 全套贝塞尔缓动。
+- **零销毁原地更新**：导航栏滑块、所有分段胶囊、资源站右侧 18 类/环境/版本筛选芯片、iOS 开关、账号抽屉手风琴均在 DOM 原地切换状态并由 WAAPI 驱动 FLIP 滑移，绝不暴力整页重绘打断过渡。
+- **双层镜面追光与惯性滚轮**：卡片与主按钮实时追踪光标渲染柔和径向高光与玻璃边缘折射光环；自定义阻尼惯性滚轮让长列表与资源瀑布流顺滑跟手。
+
+### 安全与性能架构（`src-tauri/src/`）
+
+- **单文件极速原生后端**：基于 Rust `tokio` 异步并发引擎与 `reqwest`（Windows 原生 TLS）驱动多路下载、SHA-1 校验、Modrinth/BMCLAPI/MCIM 容灾与游戏进程日志流。
+- **Windows DPAPI 凭据加密**：所有正版 / 外置令牌在落盘 `config-rs.json` 与导出账号备份时均经 `CryptProtectData` 加密，启动日志与 `mclo.gs` 上传前自动脱敏 `--accessToken`。
+- **隐私模式脱敏**：开启隐私模式后自动隐藏玩家名并脱敏设置/实例目录中的本机 Windows 用户名。
+
+## 下载
+
+前往 [**Releases**](https://github.com/LinYiZhiYao/TsuruLauncher-Rust/releases/latest)：
+
+| 文件 | 说明 |
+|------|------|
+| `Tsuru-Launcher-Rust-v1.2.0-x64.exe` | **单文件直运行版（推荐）**：仅 ~11 MB，双击即用，无需安装、无需 .NET 运行时 |
+| `Tsuru-Rust-v1.2.0.zip` | **便携压缩包**：内含主程序与使用说明，解压即用，不写注册表 |
+| `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
+
+**运行要求**：Windows 10 / 11（64 位），系统自带 Microsoft Edge WebView2 运行时（Windows 11 已预装；Windows 10 若缺失可从 [Microsoft 官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。
+
+> [!WARNING]
+> **只从本仓库 [Releases](https://github.com/LinYiZhiYao/TsuruLauncher-Rust/releases) 或姊妹仓库 [TsuruLauncher Releases](https://github.com/LinYiZhiYao/TsuruLauncher/releases) 下载。**
+> 第三方二次打包可能被篡改。
+
+## 从源码构建
+
+需要 [Rust 工具链](https://rustup.rs/)（1.80+，支持 `msvc` 或 `gnu` target）与 Windows 10/11。前端纯原生 ES Modules，**零 `npm` / Node 构建依赖**。
+
+```bash
+git clone https://github.com/LinYiZhiYao/TsuruLauncher-Rust.git
+cd TsuruLauncher-Rust/src-tauri
+
+# 开发调试构建
+cargo build
+
+# 正式 Release 构建（开启 ThinLTO + 符号裁剪，产出单文件约 11 MB）
+cargo build --release
+```
+
+产物位于 `src-tauri/target/release/tsuru-launcher.exe`。
+
+### 命令行调试与截图入口
+
+```bash
+tsuru-launcher.exe --page home --no-splash
+tsuru-launcher.exe --page resources --theme light --accent green --no-splash
+tsuru-launcher.exe --page home --theme dark --accent obsidian --home-grid --no-splash
+tsuru-launcher.exe --page settings --privacy --screenshot out.png --screenshot-delay 1500
+```
+
+## 项目结构
+
+```text
+TsuruLauncher-Rust/
+├── dist/                          纯原生零构建前端（ES Modules + iOS 26 CSS + Three.js）
+│   ├── index.html                 壳层框架、开屏预加载与全局遮罩层
+│   ├── styles.css                 iOS 26 液态玻璃、缎面光学按钮与全自绘毛玻璃下拉样式
+│   ├── theme.js                   浅色 / 深色 / OLED 纯黑 + 8 组色板 + 实时通透度引擎
+│   ├── motion.js                  19 点谐振弹簧引擎、2 轴 FLIP 滑块、双层追光与惯性滚轮
+│   ├── app.js                     全局状态、IPC 调度、自定义玻璃下拉与快捷键引擎
+│   ├── pages-main.js              首页 / 版本选择 / 资源站 / 资源详情 / 实例库 / 下载管理
+│   ├── pages-extra.js             3D 皮肤选择器 / 6 栏版本设置 / 实时启动日志 / 右侧上下文栏
+│   ├── pages-lab-settings.js      实验室 8 工具 / NCRE 620 题刷题与模拟考 / 设置中心
+│   └── assets/                    默认壁纸、图标与 Three.js WebGL 3D 皮肤预览器
+├── src-tauri/
+│   ├── Cargo.toml                 Rust 依赖与 ThinLTO Release 配置
+│   ├── tauri.conf.json            Tauri v2 窗口与无边框配置
+│   ├── assets/                    内置 9 套官方默认皮肤与 620 题 NCRE Python 题库
+│   └── src/
+│       ├── main.rs                Tauri 入口、CLI 参数解析与全局文件拖放监听
+│       ├── commands.rs            全部前后端 IPC 命令桥接与无损窗口截图命令
+│       └── core/                  auth / dpapi / config / minecraft / mojang / loader /
+│                                  modrinth / mods / skin / java / crash / server_ping /
+│                                  quiz / ai_tools / parity_services / win_dialog
+└── docs/screenshots/              README 实机验收截图
+```
+
+## 版本历史
+
+### v1.2.0 — Rust + Tauri v2 全量对等首版（与 WPF v1.2.0 同步）
+
+- **全量功能 1:1 对齐 WPF v1.2.0**：完整涵盖微软正版 / 外置 / 离线登录（DPAPI 加密）、多实例管理、全加载器安装、Modrinth / CurseForge + MCIM 国内镜像双源资源站（含「热门 / 最新」精选双区与 3 列网格）、`.mrpack` 拖放导入导出、Three.js 3D 皮肤预览、6 栏版本设置、服务器 Ping 直连、`Ctrl+K` 快捷命令面板、实时启动日志与 `mclo.gs` 脱敏分享、实验室 8 工具与 620 题 NCRE Python 刷题模拟考。
+- **iOS 26 液态玻璃 × 2026 高定缎面重塑**：全站零原生 `<select>` 下拉框（全自绘毛玻璃弹层）、右侧 18 类别 **X+Y 双轴斜向飞跃筛选芯片**、8 组现代珠宝色板（含曜石黑）单行排布、GPU 实时高斯模糊与双层光标镜面追光。
+- **极致原生体积与零警告编译**：Rust ThinLTO 优化输出 ~11 MB 单文件可执行程序，全库 **0 编译警告 / 0 错误**，内置隐私模式路径脱敏。
+
+## 姊妹仓库与鸣谢
+
+- [**TsuruLauncher（WPF / .NET 8 原版）**](https://github.com/LinYiZhiYao/TsuruLauncher) — 同步维护的 C# / WPF 桌面原版
+- [Tauri v2](https://v2.tauri.app/) — 安全高效的 Rust 跨端桌面应用框架
+- [Axolotl Launcher](https://github.com/axolotl-launcher) — 动效曲线与界面风格灵感来源
+- [Modrinth](https://modrinth.com/) · [CurseForge](https://www.curseforge.com/) · [BMCLAPI](https://bmclapi2.bangbang93.com/) · [MCIM](https://mod.mcimirror.top/)
+
+## 许可
+
+**GNU General Public License v3.0** —— 完整条款见 [LICENSE](LICENSE)。
+
+你可以自由地使用、修改、分发本程序；但**衍生作品必须同样以 GPL-3.0 开源**，不能被闭源打包后分发。本程序不提供任何担保。
+
+### 名称与标识不在授权范围内
+
+GPL-3.0 授权的是**代码**，`Tsuru Launcher` 名称和 logo 不随之授权。Fork 或再分发时请换名换标识，并明确说明非官方版本。
+
+---
+
+<div align="right">
+
+**林忆知遥**
+
+</div>

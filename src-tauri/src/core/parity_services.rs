@@ -1,0 +1,497 @@
+use crate::core::auth::Account;
+use crate::core::config::tsuru_appdata_dir;
+use crate::core::modrinth::build_http_client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha1::{Digest, Sha1};
+use std::collections::HashMap;
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct MinecraftNewsItem {
+    pub title: String,
+    pub category: String,
+    pub date: String,
+    pub text: String,
+    pub read_more_url: String,
+}
+
+/// Fetches official Minecraft news from Mojang launchercontent API (1:1 with MainViewModel.RefreshNews).
+pub async fn fetch_minecraft_news() -> Vec<MinecraftNewsItem> {
+    let client = build_http_client();
+    let resp = client
+        .get("https://launchercontent.mojang.com/news.json")
+        .send()
+        .await;
+    let Ok(r) = resp else { return Vec::new() };
+    if !r.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(root) = r.json::<Value>().await else {
+        return Vec::new();
+    };
+    root.get("entries")
+        .and_then(|e| e.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter(|item| {
+                    item.get("category")
+                        .and_then(|c| c.as_str())
+                        .map(|c| c.contains("Java") || c.contains("Minecraft"))
+                        .unwrap_or(true)
+                })
+                .take(6)
+                .map(|item| MinecraftNewsItem {
+                    title: item.get("title").and_then(|s| s.as_str()).unwrap_or("Minecraft 更新").to_string(),
+                    category: item.get("category").and_then(|s| s.as_str()).unwrap_or("Java Edition").to_string(),
+                    date: item.get("date").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                    text: item.get("text").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+                    read_more_url: item
+                        .get("readMoreLink")
+                        .and_then(|s| s.as_str())
+                        .unwrap_or("https://www.minecraft.net")
+                        .to_string(),
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Uploads a PNG skin directly to the active Microsoft account via Mojang Services API!
+/// Uses standard RFC 7578 multipart/form-data (no extra reqwest feature needed).
+pub async fn upload_skin_to_mojang(
+    access_token: &str,
+    png_bytes: Vec<u8>,
+    slim: bool,
+) -> Result<String, String> {
+    if access_token.trim().is_empty() || access_token == "0" {
+        return Err("当前不是已登录的微软正版账号（或令牌为空），仅本地预览生效".into());
+    }
+    let variant = if slim { "slim" } else { "classic" };
+    let boundary = "----TsuruLauncherRSSkinBoundary9f8a7b";
+    let mut body: Vec<u8> = Vec::with_capacity(png_bytes.len() + 512);
+    body.extend_from_slice(
+        format!(
+            "--{b}\r\nContent-Disposition: form-data; name=\"variant\"\r\n\r\n{v}\r\n\
+             --{b}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"skin.png\"\r\n\
+             Content-Type: image/png\r\n\r\n",
+            b = boundary,
+            v = variant
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(&png_bytes);
+    body.extend_from_slice(format!("\r\n--{}--\r\n", boundary).as_bytes());
+
+    let client = build_http_client();
+    let resp = client
+        .post("https://api.minecraftservices.com/minecraft/profile/skins")
+        .bearer_auth(access_token)
+        .header(
+            "Content-Type",
+            format!("multipart/form-data; boundary={}", boundary),
+        )
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("上传皮肤网络错误: {}", e))?;
+
+    let st = resp.status();
+    if st.is_success() {
+        Ok(format!("已成功应用到正版账号（模型：{}）", if slim { "Slim 纤细" } else { "Classic 经典" }))
+    } else {
+        let txt = resp.text().await.unwrap_or_default();
+        Err(format!("Mojang 返回 HTTP {}（可能令牌已过期，请重新登录正版账号）: {}", st.as_u16(), &txt.chars().take(120).collect::<String>()))
+    }
+}
+
+/// Masks tokens and uploads launch logs to https://api.mclo.gs/1/log (1:1 with LaunchLogWindow.UploadMcloGs_Click).
+pub async fn upload_log_to_mclogs(lines: &[String]) -> Result<String, String> {
+    if lines.is_empty() {
+        return Err("日志为空，无法上传".into());
+    }
+    let sanitized = lines
+        .iter()
+        .map(|l| {
+            let mut out = l.clone();
+            if let Some(pos) = out.find("--accessToken ") {
+                let prefix = &out[..pos + 14];
+                let rest = &out[pos + 14..];
+                let after = rest.find(' ').map(|i| &rest[i..]).unwrap_or("");
+                out = format!("{}***{}", prefix, after);
+            }
+            out
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+
+    let client = build_http_client();
+    let resp = client
+        .post("https://api.mclo.gs/1/log")
+        .form(&[("content", sanitized.as_str())])
+        .send()
+        .await
+        .map_err(|e| format!("上传 mclo.gs 失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("mclo.gs 返回 HTTP {}", resp.status().as_u16()));
+    }
+    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    v.get("url")
+        .and_then(|s| s.as_str())
+        .map(|s| s.to_string())
+        .ok_or_else(|| "mclo.gs 未返回分享链接".into())
+}
+
+/// Tests connectivity to a Yggdrasil external login server and parses server name (1:1 with SettingsPage.TestYggdrasilServer_Click).
+pub async fn test_yggdrasil_server(raw_url: &str) -> Result<String, String> {
+    let mut url = raw_url.trim().to_string();
+    if url.is_empty() {
+        return Err("请先输入外置服务器 API Root 地址".into());
+    }
+    if !url.starts_with("http://") && !url.starts_with("https://") {
+        url = format!("https://{}", url);
+    }
+    let client = build_http_client();
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("连接失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("服务器返回 HTTP {}", resp.status().as_u16()));
+    }
+    let v: Value = resp.json().await.map_err(|_| "响应不是有效的 Yggdrasil JSON 元数据".to_string())?;
+    let name = v
+        .get("meta")
+        .and_then(|m| m.get("serverName"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("Yggdrasil 皮肤站");
+    Ok(format!("连接成功！服务器：{}", name))
+}
+
+/// Downloads and extracts Adoptium Temurin OpenJDK JRE (8 / 17 / 21 / 25) into `%APPDATA%\TsuruLauncher\runtime\jre-<major>` (1:1 with `JavaRuntimeService.cs`)!
+pub async fn download_adoptium_java(major: u32) -> Result<PathBuf, String> {
+    let url = format!(
+        "https://api.adoptium.net/v3/binary/latest/{}/ga/windows/x64/jre/hotspot/normal/eclipse",
+        major
+    );
+    let client = reqwest::Client::builder()
+        .user_agent("TsuruLauncher-Rust/1.2.0")
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .unwrap_or_else(|_| build_http_client());
+
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("下载 Adoptium JRE {} 失败: {}", major, e))?;
+    if !resp.status().is_success() {
+        return Err(format!("Adoptium 返回 HTTP {}（可能暂未发布 Java {} JRE）", resp.status().as_u16(), major));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+
+    let runtime_root = tsuru_appdata_dir().join("runtime").join(format!("jre-{}", major));
+    tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
+        let _ = fs::remove_dir_all(&runtime_root);
+        fs::create_dir_all(&runtime_root).map_err(|e| e.to_string())?;
+        let cursor = std::io::Cursor::new(bytes);
+        let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("解压 JDK ZIP 失败: {}", e))?;
+        for i in 0..archive.len() {
+            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            let name = entry.name().to_string();
+            if name.contains("..") {
+                continue;
+            }
+            let out_path = runtime_root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if entry.is_dir() {
+                let _ = fs::create_dir_all(&out_path);
+            } else {
+                if let Some(p) = out_path.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                if let Ok(mut f) = fs::File::create(&out_path) {
+                    let _ = std::io::copy(&mut entry, &mut f);
+                }
+            }
+        }
+        // Locate `bin/javaw.exe`
+        for entry in WalkDir::new(&runtime_root).max_depth(3).into_iter().flatten() {
+            if entry.file_type().is_file()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .map(|n| n.eq_ignore_ascii_case("javaw.exe"))
+                    .unwrap_or(false)
+            {
+                return Ok(entry.path().to_path_buf());
+            }
+        }
+        Err("解压完成但未找到 bin\\javaw.exe".into())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Checks Modrinth SHA-1 hashes for all mods in `mods_dir` and updates outdated ones!
+pub async fn check_and_update_mods(
+    mods_dir: &Path,
+    mc_version: &str,
+    loader: &str,
+    prefer_mcim: bool,
+) -> Result<(usize, usize), String> {
+    if !mods_dir.is_dir() {
+        return Ok((0, 0));
+    }
+    let mut hash_to_path: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(rd) = fs::read_dir(mods_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("jar"))
+                    .unwrap_or(false)
+            {
+                if let Ok(bytes) = fs::read(&p) {
+                    let digest = hex::encode(Sha1::digest(&bytes));
+                    hash_to_path.insert(digest, p);
+                }
+            }
+        }
+    }
+    if hash_to_path.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let hashes: Vec<String> = hash_to_path.keys().cloned().collect();
+    let total = hashes.len();
+    let loader_slug = match loader.to_ascii_lowercase().as_str() {
+        "fabric" => "fabric",
+        "forge" => "forge",
+        "neoforge" => "neoforge",
+        "quilt" => "quilt",
+        _ => "fabric",
+    };
+
+    let payload = json!({
+        "hashes": hashes,
+        "algorithm": "sha1",
+        "loaders": [loader_slug],
+        "game_versions": [mc_version],
+    });
+
+    let client = build_http_client();
+    let bases = if prefer_mcim {
+        ["https://mod.mcimirror.top/modrinth/v2", "https://api.modrinth.com/v2"]
+    } else {
+        ["https://api.modrinth.com/v2", "https://mod.mcimirror.top/modrinth/v2"]
+    };
+
+    let mut resp_json: Option<Value> = None;
+    for base in bases {
+        let url = format!("{}/version_files/update", base);
+        if let Ok(r) = client.post(&url).json(&payload).send().await {
+            if r.status().is_success() {
+                if let Ok(v) = r.json::<Value>().await {
+                    resp_json = Some(v);
+                    break;
+                }
+            }
+        }
+    }
+
+    let Some(map) = resp_json.and_then(|v| v.as_object().cloned()) else {
+        return Err("连接 Modrinth 批量检查更新接口失败".into());
+    };
+
+    let mut updated = 0usize;
+    for (old_hash, ver_obj) in map {
+        let Some(old_path) = hash_to_path.get(&old_hash) else { continue };
+        let Some(files) = ver_obj.get("files").and_then(|f| f.as_array()) else { continue };
+        let primary = files
+            .iter()
+            .find(|f| f.get("primary").and_then(|b| b.as_bool()).unwrap_or(false))
+            .or_else(|| files.first());
+        let Some(pf) = primary else { continue };
+        let new_hash = pf.get("hashes").and_then(|h| h.get("sha1")).and_then(|s| s.as_str()).unwrap_or("");
+        if new_hash.eq_ignore_ascii_case(&old_hash) || new_hash.is_empty() {
+            continue;
+        }
+        let Some(url) = pf.get("url").and_then(|s| s.as_str()) else { continue };
+        let Some(fname) = pf.get("filename").and_then(|s| s.as_str()) else { continue };
+        let dl_url = if prefer_mcim {
+            url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top")
+        } else {
+            url.to_string()
+        };
+        if let Ok(r) = client.get(&dl_url).send().await {
+            if r.status().is_success() {
+                if let Ok(bytes) = r.bytes().await {
+                    let got_sha1 = hex::encode(Sha1::digest(&bytes));
+                    if !got_sha1.eq_ignore_ascii_case(new_hash) {
+                        continue;
+                    }
+                    // Backup old mod into `mods/.backup/` before atomic replace!
+                    let backup_dir = mods_dir.join(".backup");
+                    let _ = tokio::fs::create_dir_all(&backup_dir).await;
+                    if let Some(old_name) = old_path.file_name() {
+                        let _ = tokio::fs::copy(old_path, backup_dir.join(old_name)).await;
+                    }
+                    let new_path = mods_dir.join(fname);
+                    let tmp_path = mods_dir.join(format!("{}.new", fname));
+                    if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+                        if tokio::fs::rename(&tmp_path, &new_path).await.is_ok() {
+                            if new_path != *old_path {
+                                let _ = tokio::fs::remove_file(old_path).await;
+                            }
+                            updated += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((total, updated))
+}
+
+/// Exports an instance into a standard `.mrpack` Modrinth modpack archive!
+pub fn export_instance_mrpack(inst_dir: &Path, inst_id: &str, mc_ver: &str, out_path: &Path) -> Result<usize, String> {
+    let file = fs::File::create(out_path).map_err(|e| format!("无法创建导出文件: {}", e))?;
+    let mut zip = zip::ZipWriter::new(file);
+    let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    let index = json!({
+        "formatVersion": 1,
+        "game": "minecraft",
+        "versionId": "1.0.0",
+        "name": inst_id,
+        "summary": "Exported by Tsuru Launcher RS",
+        "files": [],
+        "dependencies": {
+            "minecraft": mc_ver
+        }
+    });
+    zip.start_file("modrinth.index.json", opts).map_err(|e| e.to_string())?;
+    zip.write_all(serde_json::to_string_pretty(&index).unwrap_or_default().as_bytes())
+        .map_err(|e| e.to_string())?;
+
+    let mut count = 0usize;
+    for sub in ["mods", "config", "resourcepacks", "shaderpacks"] {
+        let sub_dir = inst_dir.join(sub);
+        if !sub_dir.is_dir() {
+            continue;
+        }
+        for entry in WalkDir::new(&sub_dir).into_iter().flatten() {
+            if !entry.file_type().is_file() {
+                continue;
+            }
+            if let Ok(rel) = entry.path().strip_prefix(inst_dir) {
+                let zip_name = format!("overrides/{}", rel.to_string_lossy().replace('\\', "/"));
+                if zip.start_file(&zip_name, opts).is_ok() {
+                    if let Ok(data) = fs::read(entry.path()) {
+                        let _ = zip.write_all(&data);
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    zip.finish().map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+/// Translates English resource description to Simplified Chinese via chunked MyMemory calls (filters rate-limit warnings).
+pub async fn translate_to_zh(text: &str) -> Result<String, String> {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err("简介为空".into());
+    }
+    let client = build_http_client();
+    let mut chunks: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for line in trimmed.lines() {
+        if current.chars().count() + line.chars().count() > 420 && !current.is_empty() {
+            chunks.push(std::mem::take(&mut current));
+            if chunks.len() >= 4 {
+                break;
+            }
+        }
+        if !current.is_empty() {
+            current.push('\n');
+        }
+        current.push_str(&line.chars().take(420).collect::<String>());
+    }
+    if !current.is_empty() && chunks.len() < 4 {
+        chunks.push(current);
+    }
+
+    let mut out = Vec::new();
+    for c in chunks {
+        let resp = client
+            .get("https://api.mymemory.translated.net/get")
+            .query(&[("q", c.as_str()), ("langpair", "en|zh-CN")])
+            .send()
+            .await
+            .map_err(|e| format!("翻译请求失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("翻译接口 HTTP {}", resp.status().as_u16()));
+        }
+        let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+        let translated = v
+            .get("responseData")
+            .and_then(|d| d.get("translatedText"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        if translated.contains("MYMEMORY WARNING") {
+            return Err("公共翻译额度已达上限，请稍后再试".into());
+        }
+        if !translated.is_empty() {
+            out.push(translated.to_string());
+        }
+    }
+    if out.is_empty() {
+        Err("翻译结果为空".into())
+    } else {
+        Ok(out.join("\n"))
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct AccountsBackup {
+    exported_at: String,
+    accounts: Vec<Account>,
+}
+
+pub fn export_accounts_backup(accounts: &[Account], out_path: &Path) -> Result<usize, String> {
+    // Strip live access tokens on export for user safety, keep username/uuid/kind/yggdrasil_server
+    let safe_accounts: Vec<Account> = accounts
+        .iter()
+        .cloned()
+        .map(|mut a| {
+            a.access_token.clear();
+            a.refresh_token.clear();
+            a
+        })
+        .collect();
+    let count = safe_accounts.len();
+    let payload = AccountsBackup {
+        exported_at: chrono::Local::now().to_rfc3339(),
+        accounts: safe_accounts,
+    };
+    let json = serde_json::to_string_pretty(&payload).map_err(|e| e.to_string())?;
+    fs::write(out_path, json).map_err(|e| e.to_string())?;
+    Ok(count)
+}
+
+pub fn import_accounts_backup(in_path: &Path) -> Result<Vec<Account>, String> {
+    let raw = fs::read_to_string(in_path).map_err(|e| e.to_string())?;
+    if let Ok(b) = serde_json::from_str::<AccountsBackup>(&raw) {
+        return Ok(b.accounts);
+    }
+    serde_json::from_str::<Vec<Account>>(&raw).map_err(|e| format!("不是有效的账号备份 JSON: {}", e))
+}

@@ -1,0 +1,35 @@
+# ═══════════════════════════════════════════════════════
+#  Tsuru Launcher (Rust + Tauri v2)
+# ═══════════════════════════════════════════════════════
+
+# Rust / Cargo 构建产物
+/src-tauri/target/
+**/target/
+
+# 本地工具链辅助脚本 / 打包暂存目录
+/tools/
+/release-dist/
+/dist-release/
+
+# 编译产物与安装包（通过 GitHub Releases 分发，不入源码库）
+*.exe
+*.msi
+*.zip
+*.pdb
+
+# 日志 / 临时文件 / 备份
+*.log
+*.bak
+*.tmp
+*.orig
+
+# 编辑器与系统文件
+.vs/
+.vscode/
+.idea/
+.cursor/
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~

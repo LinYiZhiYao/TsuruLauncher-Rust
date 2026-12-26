@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tsuru Launcher</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body class="mode-dark specular-on">
+  <!-- Layer 0: Custom Wallpaper + GPU Blur + Uniform Scrim + Liquid Ambient Glow -->
+  <div id="wallpaper-layer">
+    <div id="wallpaper-img"></div>
+    <div id="wallpaper-scrim"></div>
+    <div id="ambient-glow"></div>
+  </div>
+
+  <!-- Layer 1: Seamless Unified iOS 26 Liquid Glass Shell -->
+  <div id="app-shell">
+    <header id="topbar" data-tauri-drag-region></header>
+    <div id="workspace">
+      <nav id="nav-rail">
+        <div id="nav-slider"></div>
+        <div id="nav-items"></div>
+      </nav>
+
+      <main id="canvas-wrap">
+        <div id="canvas-frame">
+          <div id="page-host"></div>
+        </div>
+        <div id="drawer-edge-strip" title="展开右侧栏 (Ctrl+B)"></div>
+        <button id="drawer-ear" title="收起 / 展开右侧栏 (Ctrl+B)" aria-label="Toggle right drawer"></button>
+      </main>
+
+      <aside id="right-drawer">
+        <div id="right-drawer-inner"></div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- Layer 2: Notifications Dropdown -->
+  <div id="notif-overlay" class="overlay-layer hidden"></div>
+
+  <!-- Layer 3: Dynamic Ctrl+K Spotlight Command Palette -->
+  <div id="palette-overlay" class="overlay-layer hidden"></div>
+
+  <!-- Layer 4: Modals (Login / ModInstallPicker / CreateWizard / SkinConfirm / Clone / Delete / Crash) -->
+  <div id="modal-overlay" class="overlay-layer hidden"></div>
+
+  <!-- Layer 5: Top-Center Stacked Liquid Glass Toasts -->
+  <div id="toast-stack"></div>
+
+  <!-- Layer 6: Global File Drag & Drop Overlay -->
+  <div id="drop-overlay">
+    <div class="drop-card">
+      <div class="drop-icon" id="drop-icon-slot"></div>
+      <div class="drop-title" id="drop-title">松手即可安装文件</div>
+      <div class="drop-sub">支持 .mrpack 整合包 · .jar 模组 · .png 皮肤</div>
+    </div>
+  </div>
+
+  <!-- Layer 7: Axolotl Opening Preload Splash (1:1 MainWindow.xaml:1615-1681) -->
+  <div id="splash-overlay" data-tauri-drag-region>
+    <svg class="splash-watermark" viewBox="0 0 400 400" fill="none" aria-hidden="true">
+      <path d="M 200,26 L 352,114 L 352,286 L 200,374 L 48,286 L 48,114 Z
+               M 200,200 L 200,374 M 200,200 L 352,114 M 200,200 L 48,114
+               M 200,68 L 316,135 L 316,265 L 200,332 L 84,265 L 84,135 Z
+               M 200,112 L 278,157 M 122,157 L 160,135
+               M 278,157 L 278,243 L 236,267 M 122,157 L 122,243 L 164,267
+               M 238,178 L 238,222 L 200,244 L 162,222 L 162,178 L 200,156 Z
+               M 316,198 L 278,220 M 84,198 L 122,220 M 200,244 L 200,296"
+            stroke="currentColor" stroke-width="14" stroke-linejoin="round" stroke-linecap="round"/>
+    </svg>
+    <div class="splash-glow"></div>
+    <div class="splash-center">
+      <div class="splash-logo-wrap">
+        <img src="assets/tsuru-icon.ico" alt="Tsuru" class="splash-logo-img" />
+      </div>
+      <div class="splash-track">
+        <div class="splash-fill" id="splash-fill" style="width: 12%">
+          <div class="splash-fill-sheen"></div>
+        </div>
+      </div>
+      <div class="splash-meta">
+        <span id="splash-stage">正在准备 Tsuru Launcher...</span>
+        <span id="splash-pct">12%</span>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

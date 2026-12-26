@@ -1,0 +1,2858 @@
+import { icon } from './icons.js';
+import { applyTheme, parseHex } from './theme.js';
+import {
+  SPRING_SNAPPY, SPRING_BOUNCY, EASE_OUT, EASE_IN, EASE_SIDEBAR, EASE_OVERSHOOT,
+  installSpringCssVars, animateNavSlider, rememberSegPositions, syncSegmentedThumbs,
+  playHostDip, playPageEnter, playContentCrossfade, playStagger,
+  playPopupIn, playPopupOut, animateRemoveCard, pulseIn,
+  initLiquidSpecular, initLiquidSmoothScroll,
+} from './motion.js';
+import {
+  esc, trunc, sliderPct, RES_KINDS, renderGlassDropdown,
+  renderHome, renderHomeInner, renderHomeFloatCapsule, renderHomeEditDrawer,
+  renderVersionSelector, renderVersionSelectorList, renderVersionDirsDrawer,
+  renderResources, renderResourcesResults, renderResourceFilterDrawer,
+  renderResourceDetail, renderResourceDetailTabBody, renderResourceDetailDrawer,
+  renderDownload, renderDownloadList, renderLoaderSelection, renderLoaderVersionChips, renderDownloadManager,
+} from './pages-main.js';
+import {
+  renderSkin, renderSkinGalleryInner, renderVersionSettings, renderVsTabBody,
+  renderLaunchLog, renderLaunchLogLines, renderDefaultRightDrawer,
+} from './pages-extra.js';
+import { renderLab, renderLabList, renderLabGridCards, renderLabToolDetail, renderSettings } from './pages-lab-settings.js';
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const appWindow = window.__TAURI__.window.getCurrentWindow();
+
+const NAV_ITEMS = [
+  { page: 'home',      key: 'home',      ic: 'home',      zh: '首页',   en: 'Home' },
+  { page: 'resources', key: 'resources', ic: 'resources', zh: '资源',   en: 'Mods' },
+  { page: 'download',  key: 'download',  ic: 'download',  zh: '下载',   en: 'Play' },
+  { page: 'skin',      key: 'skin',      ic: 'skin',      zh: '皮肤',   en: 'Skin' },
+  { page: 'lab',       key: 'lab',       ic: 'lab',       zh: '实验室', en: 'Lab' },
+  { page: 'settings',  key: 'settings',  ic: 'settings',  zh: '设置',   en: 'Prefs' },
+];
+
+const PAGE_META = {
+  home:               { zh: '首页',         en: 'Home',              ic: 'home',      nav: 0 },
+  versions:           { zh: '选择版本',     en: 'Select Version',    ic: 'home',      nav: 0 },
+  'version-settings': { zh: '版本设置',     en: 'Instance Settings', ic: 'settings',  nav: 0 },
+  logs:               { zh: '实时启动日志', en: 'Launch Log',        ic: 'terminal',  nav: 0 },
+  resources:          { zh: '资源',         en: 'Resources',         ic: 'resources', nav: 1 },
+  'res-detail':       { zh: '资源详情',     en: 'Project Detail',    ic: 'resources', nav: 1 },
+  download:           { zh: '下载',         en: 'Instances',         ic: 'download',  nav: 2 },
+  'loader-sel':       { zh: '选择加载器',   en: 'Install Loader',    ic: 'download',  nav: 2 },
+  downloads:          { zh: '下载管理',     en: 'Downloads',         ic: 'download',  nav: 2 },
+  skin:               { zh: '皮肤选择器',   en: 'Skin Selector',     ic: 'skin',      nav: 3 },
+  lab:                { zh: '实验室',       en: 'Lab Tools',         ic: 'lab',       nav: 4 },
+  settings:           { zh: '设置',         en: 'Settings',          ic: 'settings',  nav: 5 },
+};
+
+const RES_KIND_INFO = Object.fromEntries(RES_KINDS.map(([k, lbl, ic, title]) => [k, { lbl, ic, title }]));
+const LOADER_NAMES = { fabric: 'Fabric', forge: 'Forge', neoforge: 'NeoForge', quilt: 'Quilt', optifine: 'OptiFine' };
+
+// ── Global Reactive State Hub ────────────────────────────────────────────────
+const S = {
+  cfg: {
+    theme_mode: 'dark', accent_color: 'green', custom_accent_hex: '#10B981',
+    glass_transparency: 0.5, enable_specular_highlight: true, background_opacity: 0.4, background_blur: 0,
+    game_path: '', version_isolation: true, max_ram_mb: 4096, download_source: 'bmclapi',
+    prefer_mcim_mirror: true, language: 'zh-CN', home_minimal: true, home_widgets: [], accounts: [],
+  },
+  osAccentHex: null,
+  totalRamMb: 16384,
+  usedRamMb: 4096,
+  allGameDirs: [],
+  pythonExe: null,
+  wallpaperDataUrl: null,
+  cacheBytes: 0,
+
+  page: 'home',
+  navDir: 1,
+  navHistory: ['home'],
+  navCursor: 0,
+  rightDrawerOpen: true,
+  homeEditMode: false,
+  homeUndoStack: [],
+  statusText: '准备就绪',
+  runningPid: null,
+  launchLogs: [],
+  logSearch: '',
+  logErrorOnly: false,
+
+  accountDropdownOpen: false,
+  notifOpen: false,
+  notifications: ['Tsuru Launcher v1.2.0 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
+  unreadNotifs: true,
+  paletteOpen: false,
+  paletteQuery: '',
+  paletteIdx: 0,
+
+  // Local Environment
+  instances: [],
+  javas: [],
+  skins: [],
+  worlds: [],
+  mods: [],
+  news: [],
+  instProfile: {},
+  instIconDataUrl: null,
+  vsTab: 'general',
+  vsContentSub: 'mods',
+  vsContentCounts: {},
+  vsGenericContent: [],
+  vsSelectorSearch: '',
+  vsSelectorFilter: 'all',
+  modUpdating: false,
+  adoptiumInstalling: null,
+
+  // Server Ping
+  serverStatus: null,
+  pingingServer: false,
+
+  // Resources & Detail
+  resourceSidebarCollapsed: false,
+  resourceSource: 'modrinth',
+  resourceKind: 'mod',
+  resourceQuery: '',
+  resourceCat: '',
+  resourceCatSearch: '',
+  resourceCatCollapsed: false,
+  resourceEnv: 'all',
+  resourceVer: '',
+  resourceSort: 'downloads',
+  resourcePage: 0,
+  resourcePageSize: 20,
+  resourceGridView: true,
+  resourceExpandedAll: false,
+  modrinthHits: [],
+  modrinthNewestHits: [],
+  modrinthTotalHits: 0,
+  modrinthSourceLabel: 'Modrinth',
+  modrinthLoading: false,
+  detailLoading: false,
+  detailTab: 'description',
+  detailProject: null,
+  detailVersions: [],
+  detailTranslated: null,
+  detailTranslating: false,
+  detailVerFilter: '',
+  detailLoaderFilter: '',
+  detailShowAllVers: false,
+
+  // Download / Wizard / Queue
+  instanceFilter: 'all',
+  instanceSearch: '',
+  manifestVersions: [],
+  manifestLoading: false,
+  manifestKind: 'release',
+  wizardMc: null,
+  wizardLoaderKind: 'vanilla',
+  wizardLoaderVersions: [],
+  wizardLoaderLoading: false,
+  wizardLoaderSelected: '',
+  wizardCustomName: '',
+  wizardDirMode: 1, // 0=默认目录, 1=版本隔离, 2=版本共享
+  loaderTargetInstance: '',
+  installingVanilla: false,
+  downloadTasks: [],
+  nextDlId: 1,
+
+  // Skin
+  skinTab: 'saved',
+  selectedSkinIdx: 0,
+  skinUploading: false,
+
+  // Lab & 620-Q NCRE
+  activeLabTool: '',
+  labSearch: '',
+  labCategory: '全部分类',
+  labFavOnly: false,
+  crashInput: '',
+  crashReport: null,
+  labRamMb: 4096,
+  labUseAikar: true,
+  labUseZgc: false,
+  gradText: 'Tsuru Launcher',
+  gradStart: '#10B981',
+  gradEnd: '#3B82F6',
+  gradAngle: 90,
+  colorHex: '#10B981',
+  seedInput: 'Player',
+  computedUuid: '',
+  textEncIn: '',
+  textEncOut: '',
+  aiTools: [],
+  aiToolsBusy: false,
+  quizBank: null,
+  quizProgress: null,
+  quizMode: 'home',
+  quizCategory: '全部',
+  quizRealOnly: false,
+  quizShuffle: false,
+  quizWrongOnly: false,
+  quizIndex: 0,
+  quizSelectedOpt: null,
+  quizShowRef: false,
+  quizCodeInput: '',
+  quizStdinInput: '',
+  quizPyRunning: false,
+  quizPyResult: null,
+  examPaper: null,
+
+  // Modals & Updates
+  modal: null,
+  updateChecking: false,
+  updateResult: null,
+  nextToastId: 1,
+  splashDone: false,
+  splashHold: false,
+
+  selectedInstance() {
+    return this.instances.find((i) => !i.is_broken && i.id === this.cfg.selected_version)
+      || this.instances.find((i) => !i.is_broken)
+      || null;
+  },
+  activeAccountTag() {
+    const list = this.cfg.accounts || [];
+    if (!list.length) return '未登录';
+    const a = list.find((x) => {
+      const k = x.uuid ? x.uuid : `${x.username}|${x.kind}`;
+      return k.toLowerCase() === (this.cfg.current_account_key || '').toLowerCase();
+    }) || list.find((x) => x.username === this.cfg.username) || list[0];
+    if (!a) return '未登录';
+    return a.kind === 'Microsoft' ? '正版' : a.kind === 'Yggdrasil' ? '外置' : '离线';
+  },
+  filteredQuizChoices() {
+    if (!this.quizBank) return [];
+    const wrong = this.quizProgress?.wrong_ids || [];
+    return this.quizBank.choices.filter((q) => {
+      if (this.quizRealOnly && !q.id?.startsWith('real') && !String(q.source || '').includes('真题')) return false;
+      if (this.quizWrongOnly && !wrong.includes(q.id)) return false;
+      return !this.quizCategory || this.quizCategory.startsWith('全部') || q.category === this.quizCategory;
+    });
+  },
+  filteredQuizCodes() {
+    if (!this.quizBank) return [];
+    return this.quizBank.codes.filter((q) => {
+      if (this.quizRealOnly && !q.id?.startsWith('real') && !String(q.source || '').includes('真题')) return false;
+      return !this.quizCategory || this.quizCategory.startsWith('全部') || q.category === this.quizCategory;
+    });
+  },
+};
+
+// Guard so background data refreshes NEVER stomp an in-flight 260ms page transition!
+let pageAnimUntil = 0;
+function afterPageAnim(fn) {
+  const wait = pageAnimUntil - performance.now();
+  if (wait > 12) setTimeout(fn, Math.ceil(wait));
+  else fn();
+}
+
+// ── Splash Preload Controller ────────────────────────────────────────────────
+function setSplash(pct, stage) {
+  const fill = document.getElementById('splash-fill');
+  const pctEl = document.getElementById('splash-pct');
+  const stageEl = document.getElementById('splash-stage');
+  if (fill) fill.style.width = `${Math.round(pct)}%`;
+  if (pctEl) pctEl.textContent = `${Math.round(pct)}%`;
+  if (stageEl && stage) stageEl.textContent = stage;
+}
+
+function finishSplash() {
+  if (S.splashHold || S.splashDone) return;
+  S.splashDone = true;
+  setSplash(100, '一切就绪，欢迎回来');
+  setTimeout(() => {
+    const ov = document.getElementById('splash-overlay');
+    if (!ov) return;
+    ov.classList.add('exit');
+    setTimeout(() => ov.classList.add('gone'), 360);
+  }, 180);
+}
+
+// ── Independent Animated Toasts (Exact NotificationToast.xaml.cs!) ───────────
+function toast(kind, title, detail = '') {
+  const id = S.nextToastId++;
+  S.notifications.unshift(detail ? `${title} — ${detail}` : title);
+  if (S.notifications.length > 30) S.notifications.pop();
+  S.unreadNotifs = true;
+  renderTopbar();
+
+  const stack = document.getElementById('toast-stack');
+  if (!stack) return;
+  while (stack.children.length >= 4) dismissToastNode(stack.firstElementChild);
+
+  const dotMap = { success: 'var(--success)', error: 'var(--danger)', warn: 'var(--warning)', info: 'var(--accent)' };
+  const node = document.createElement('div');
+  node.className = 'toast-item';
+  node.dataset.toastId = String(id);
+  node.innerHTML = `
+    <span class="toast-dot" style="background:${dotMap[kind] || 'var(--accent)'}"></span>
+    <div class="flex-1">
+      <div style="font-size:13px;font-weight:700;color:var(--t1)">${esc(title)}</div>
+      ${detail ? `<div style="font-size:11.5px;color:var(--t3);margin-top:2px">${esc(trunc(detail, 70))}</div>` : ''}
+    </div>
+    <button class="chrome-btn" style="width:24px;height:24px" data-act="dismiss-toast" data-id="${id}">${icon('close', 12)}</button>
+  `;
+  stack.appendChild(node);
+  // Real harmonic spring-bouncy entrance ONLY on the newly appended toast
+  node.animate(
+    [
+      { opacity: 0, transform: 'translateY(-14px) scale(0.94)' },
+      { opacity: 1, transform: 'translateY(0px) scale(1)' },
+    ],
+    { duration: 260, easing: SPRING_BOUNCY, fill: 'both' }
+  );
+
+  setTimeout(() => dismissToastNode(node), 4000);
+}
+
+function dismissToastNode(node) {
+  if (!node || !node.isConnected || node.dataset.exiting === '1') return;
+  node.dataset.exiting = '1';
+  const a = node.animate(
+    [
+      { opacity: 1, transform: 'translateY(0px) scale(1)' },
+      { opacity: 0, transform: 'translateY(-10px) scale(0.95)' },
+    ],
+    { duration: 190, easing: EASE_IN, fill: 'forwards' }
+  );
+  a.onfinish = () => node.remove();
+  setTimeout(() => { if (node.isConnected) node.remove(); }, 240);
+}
+
+// ── Topbar & Non-Destructive LiquidSpring Left Nav Rail ──────────────────────
+function renderTopbar() {
+  const en = S.cfg.language === 'en-US';
+  const meta = PAGE_META[S.page] || PAGE_META.home;
+  const canBack = S.navCursor > 0;
+  const canFwd = S.navCursor + 1 < S.navHistory.length;
+  const activeDls = S.downloadTasks.filter((t) => !t.done).length;
+  const runDot = S.runningPid ? 'var(--success)' : 'var(--t4)';
+  const runLabel = S.runningPid ? (en ? `Running (PID ${S.runningPid})` : `正在运行 (PID ${S.runningPid})`) : (en ? 'No Running Instances' : '没有运行中的实例');
+
+  document.getElementById('topbar').innerHTML = `
+    <div class="brand-group" data-tauri-drag-region>
+      <span style="color:var(--accent);display:flex">${icon('logo', 19)}</span>
+      <span class="brand-name">Tsuru Launcher</span>
+      <span class="badge-accent">v1.2.0</span>
+      <div class="history-pill">
+        <button class="chrome-btn ${canBack ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-back" title="后退 (Alt+←)">${icon('arrowLeft', 13)}</button>
+        <button class="chrome-btn ${canFwd ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-fwd" title="前进 (Alt+→)">${icon('arrowRight', 13)}</button>
+      </div>
+      <div class="page-crumb" data-tauri-drag-region>
+        <span style="color:var(--accent);display:flex">${icon(meta.ic, 15)}</span>
+        <span>${en ? meta.en : meta.zh}</span>
+      </div>
+    </div>
+    <div class="topbar-status" data-tauri-drag-region>${esc(S.statusText)}</div>
+    <div class="topbar-right">
+      ${activeDls ? `<button class="btn-ghost topbar-pill active" data-act="nav" data-page="downloads">${icon('download', 13)} 下载中 ${activeDls}</button>` : ''}
+      <button class="btn-ghost topbar-pill" data-act="toggle-palette">${icon('search', 12)} ${en ? 'Command' : '快捷命令'} <span class="badge-neutral" style="padding:0 5px;font-size:10px">Ctrl+K</span></button>
+      <div class="bell-wrap">
+        <button class="chrome-btn" data-act="toggle-notifs" title="通知中心">${icon('bell', 15)}</button>
+        ${S.unreadNotifs ? '<span class="bell-dot"></span>' : ''}
+      </div>
+      <button class="btn-ghost topbar-pill" data-act="nav" data-page="logs">
+        <span style="width:7px;height:7px;border-radius:50%;background:${runDot};display:inline-block"></span>
+        <span>${esc(runLabel)}</span>
+      </button>
+      <button class="chrome-btn" data-act="win-min" title="最小化">${icon('minimize', 13)}</button>
+      <button class="chrome-btn" data-act="win-max" title="最大化 / 还原">${icon('maximize', 12)}</button>
+      <button class="chrome-btn close-btn" data-act="win-close" title="关闭">${icon('close', 13)}</button>
+    </div>
+  `;
+}
+
+let navRailSignature = '';
+function renderNavRail(animate = true) {
+  const en = S.cfg.language === 'en-US';
+  const hidden = S.cfg.hidden_pages || [];
+  const meta = PAGE_META[S.page] || PAGE_META.home;
+  const visible = NAV_ITEMS.filter((n) => n.page === 'home' || n.page === 'settings' || !hidden.includes(n.key));
+  const activePos = Math.max(0, visible.findIndex((n) => (PAGE_META[n.page]?.nav ?? -1) === meta.nav));
+  const sig = `${en}|${visible.map((v) => v.page).join(',')}`;
+
+  const itemsEl = document.getElementById('nav-items');
+  if (sig !== navRailSignature || !itemsEl.children.length) {
+    itemsEl.innerHTML = visible.map((n, idx) => `
+      <button class="nav-btn ${idx === activePos ? 'active' : ''}" data-act="nav" data-page="${n.page}">
+        ${icon(n.ic, 19)}
+        <span>${en ? n.en : n.zh}</span>
+      </button>`).join('');
+    navRailSignature = sig;
+  } else {
+    Array.from(itemsEl.children).forEach((btn, idx) => btn.classList.toggle('active', idx === activePos));
+  }
+
+  const slider = document.getElementById('nav-slider');
+  const activeBtn = itemsEl.children[activePos];
+  if (slider && activeBtn) {
+    requestAnimationFrame(() => animateNavSlider(slider, activeBtn, animate));
+  }
+}
+
+// ── Right Drawer Contextual Host + Seamless Canvas Corner Morph ──────────────
+let lastRightDrawerOpen = true;
+function syncRightDrawerFrame(playExpandStagger = false) {
+  const drawer = document.getElementById('right-drawer');
+  const frame = document.getElementById('canvas-frame');
+  const wrap = document.getElementById('canvas-wrap');
+  const ear = document.getElementById('drawer-ear');
+  const collapsed = !S.rightDrawerOpen;
+
+  if (drawer) drawer.classList.toggle('collapsed', collapsed);
+  if (frame) frame.classList.toggle('right-collapsed', collapsed);
+  if (wrap) wrap.classList.toggle('right-collapsed', collapsed);
+  if (ear) ear.innerHTML = icon(S.rightDrawerOpen ? 'chevronRight' : 'chevronLeft', 13);
+
+  if (playExpandStagger && S.rightDrawerOpen && !lastRightDrawerOpen) {
+    const inner = document.getElementById('right-drawer-inner');
+    if (inner) playStagger(inner, { maxItems: 6, stepMs: 40, capMs: 180, itemMs: 220, offsetY: -8 });
+  }
+  lastRightDrawerOpen = S.rightDrawerOpen;
+}
+
+function renderRightDrawer(playStaggerItems = false) {
+  syncRightDrawerFrame(playStaggerItems);
+  const inner = document.getElementById('right-drawer-inner');
+  if (!inner) return;
+
+  let html = '';
+  if (S.page === 'home' && S.homeEditMode) html = renderHomeEditDrawer(S);
+  else if (S.page === 'resources') html = renderResourceFilterDrawer(S);
+  else if (S.page === 'res-detail') html = renderResourceDetailDrawer(S);
+  else if (S.page === 'versions') html = renderVersionDirsDrawer(S);
+  else html = renderDefaultRightDrawer(S);
+
+  inner.innerHTML = html;
+  requestAnimationFrame(() => syncSegmentedThumbs(false, inner));
+  if (playStaggerItems && S.rightDrawerOpen) {
+    playStagger(inner, { maxItems: 6, stepMs: 36, capMs: 160, itemMs: 210, offsetY: -8 });
+  }
+}
+
+// ── Custom iOS 26 Liquid Glass Dropdown Popover Controller ───────────────────
+let activeGlassDd = null;
+
+function closeGlassDd(immediate = false) {
+  if (!activeGlassDd) return;
+  const { ddEl, menuEl } = activeGlassDd;
+  activeGlassDd = null;
+  ddEl?.classList?.remove('open');
+  if (!menuEl || !menuEl.isConnected) return;
+  if (immediate) { menuEl.remove(); return; }
+  const a = menuEl.animate(
+    [
+      { opacity: 1, transform: 'translateY(0px) scale(1)' },
+      { opacity: 0, transform: 'translateY(-4px) scale(0.96)' },
+    ],
+    { duration: 130, easing: EASE_IN, fill: 'forwards' }
+  );
+  a.onfinish = () => menuEl.remove();
+  setTimeout(() => { if (menuEl.isConnected) menuEl.remove(); }, 180);
+}
+
+function setGlassDdDisplay(ddId, val, label) {
+  const dd = document.querySelector(`.glass-dd[data-dd-id="${ddId}"]`);
+  if (!dd) return;
+  dd.dataset.ddVal = String(val);
+  const lbl = dd.querySelector('[data-dd-label]');
+  if (lbl) lbl.textContent = label;
+}
+
+function openGlassDd(ddEl) {
+  if (!ddEl) return;
+  if (activeGlassDd?.ddEl === ddEl) { closeGlassDd(); return; }
+  closeGlassDd(true);
+
+  let opts = [];
+  try { opts = JSON.parse(ddEl.dataset.ddOpts || '[]'); } catch (_) {}
+  if (!opts.length) return;
+
+  const curVal = ddEl.dataset.ddVal ?? '';
+  const menuEl = document.createElement('div');
+  menuEl.className = 'glass-dd-menu';
+  menuEl.innerHTML = opts.map((o) => {
+    const active = String(o.val) === String(curVal);
+    return `<button type="button" class="glass-dd-item ${active ? 'active' : ''}" data-act="pick-glass-dd" data-val="${esc(o.val)}" data-label="${esc(o.label)}">
+      <span class="truncate">${esc(o.label)}</span>
+      ${active ? `<span style="color:var(--accent);display:flex;flex-shrink:0">${icon('check', 13)}</span>` : ''}
+    </button>`;
+  }).join('');
+  document.body.appendChild(menuEl);
+
+  const rect = ddEl.getBoundingClientRect();
+  const minW = Math.max(146, Math.round(rect.width));
+  menuEl.style.minWidth = `${minW}px`;
+  const menuW = Math.max(minW, menuEl.offsetWidth);
+  const left = Math.min(window.innerWidth - menuW - 10, Math.max(10, Math.round(rect.left)));
+  menuEl.style.left = `${left}px`;
+
+  const estH = Math.min(290, opts.length * 35 + 14);
+  const spaceBelow = window.innerHeight - rect.bottom - 10;
+  const openUp = spaceBelow < estH && rect.top > estH + 20;
+  if (openUp) {
+    menuEl.style.bottom = `${Math.round(window.innerHeight - rect.top + 6)}px`;
+  } else {
+    menuEl.style.top = `${Math.round(rect.bottom + 6)}px`;
+  }
+
+  ddEl.classList.add('open');
+  activeGlassDd = { ddEl, menuEl };
+  menuEl.animate(
+    [
+      { opacity: 0, transform: `translateY(${openUp ? 6 : -6}px) scale(0.96)` },
+      { opacity: 1, transform: 'translateY(0px) scale(1)' },
+    ],
+    { duration: 190, easing: SPRING_SNAPPY, fill: 'both' }
+  );
+}
+
+function updateResSourceSub() {
+  const sub = document.getElementById('res-src-sub');
+  if (!sub) return;
+  const mirrorTxt = S.cfg.prefer_mcim_mirror ? 'MCIM 镜像' : '官方源';
+  sub.textContent = `当前内容源：${S.resourceSource === 'curseforge' ? 'CurseForge' : `Modrinth (${mirrorTxt})`}`;
+}
+
+// ── Three.js WebGL 3D Skin Bridge (Exact WPF SkinPreview/index.html!) ────────
+function syncSkin3dIframe() {
+  const frame = document.getElementById('skin3d-iframe');
+  if (!frame) return;
+  const sk = S.skins[S.selectedSkinIdx] || S.skins[0];
+  if (!sk || !sk.texture_data_url) return;
+  const pushSkin = () => {
+    try {
+      const api = frame.contentWindow?.skinPreview;
+      if (api) {
+        api.setSkin(sk.texture_data_url, !!S.cfg.skin_slim);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  };
+  if (!pushSkin()) {
+    frame.addEventListener('load', () => {
+      pushSkin();
+      setTimeout(pushSkin, 180);
+    }, { once: true });
+  }
+}
+
+// ── Helper: Update Slider Progress Fill (--pct) Live ─────────────────────────
+function updateSliderPct(el) {
+  if (!el) return;
+  el.style.setProperty('--pct', sliderPct(el.value, el.min || 0, el.max || 100));
+}
+
+// ── Main Page Render (Two-Beat Overlapped Host Dip + Page Enter!) ────────────
+let lastRenderedPage = null;
+function renderPage(animate = false) {
+  const host = document.getElementById('page-host');
+  if (!host) return;
+
+  rememberSegPositions(host);
+
+  let html = '';
+  switch (S.page) {
+    case 'home': html = renderHome(S); break;
+    case 'versions': html = renderVersionSelector(S); break;
+    case 'resources': html = renderResources(S); break;
+    case 'res-detail': html = renderResourceDetail(S); break;
+    case 'download': html = renderDownload(S); break;
+    case 'loader-sel': html = renderLoaderSelection(S); break;
+    case 'downloads': html = renderDownloadManager(S); break;
+    case 'skin': html = renderSkin(S); break;
+    case 'version-settings': html = renderVersionSettings(S); break;
+    case 'logs': html = renderLaunchLog(S); break;
+    case 'lab': html = renderLab(S); break;
+    case 'settings': html = renderSettings(S); break;
+    default: html = renderHome(S);
+  }
+
+  const prevView = host.querySelector('.page-view');
+  const prevScroll = !animate && lastRenderedPage === S.page && prevView ? prevView.scrollTop : 0;
+
+  host.innerHTML = `<div class="page-view">${html}</div>`;
+  lastRenderedPage = S.page;
+
+  const pageEl = host.firstElementChild;
+  if (prevScroll > 0 && pageEl) pageEl.scrollTop = prevScroll;
+
+  if (animate && pageEl) {
+    pageAnimUntil = performance.now() + 290;
+    playHostDip(document.getElementById('canvas-frame'));
+    playPageEnter(pageEl, S.navDir >= 0);
+  }
+
+  requestAnimationFrame(() => {
+    syncSegmentedThumbs(!animate, host);
+    if (animate) {
+      host.querySelectorAll('[data-stagger-host]').forEach((sh) => playStagger(sh, { maxItems: 8, stepMs: 40, capMs: 200, itemMs: 220, offsetY: -8 }));
+    }
+    if (S.page === 'skin') syncSkin3dIframe();
+    if (S.page === 'logs') {
+      const box = document.getElementById('live-log-box');
+      if (box) box.scrollTop = box.scrollHeight;
+    }
+  });
+}
+
+function renderAll(animatePage = false) {
+  renderTopbar();
+  renderNavRail(animatePage);
+  renderPage(animatePage);
+  renderRightDrawer(false);
+}
+
+// ── Overlays: Notifications, Dynamic Ctrl+K Palette & Modals (Real Exit!) ────
+function buildPaletteItems() {
+  const base = [
+    { label: '首页（主页 / 小组件）', tag: '页面', run: () => navigate('home') },
+    { label: '资源中心（Modrinth / CurseForge）', tag: '页面', run: () => navigate('resources') },
+    { label: '下载与实例库（创建实例 / 加载器）', tag: '页面', run: () => navigate('download') },
+    { label: '下载队列与进度管理', tag: '页面', run: () => navigate('downloads') },
+    { label: '版本选择器（目录与实例切换）', tag: '页面', run: () => navigate('versions') },
+    { label: '皮肤选择器（3D Three.js 预览与上传）', tag: '页面', run: () => navigate('skin') },
+    { label: '版本设置（6 标签页实例配置）', tag: '页面', run: () => navigate('version-settings') },
+    { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
+    { label: '实验室（8 大离线工具 + NCRE 620 题）', tag: '页面', run: () => navigate('lab') },
+    { label: '设置中心（外观 / Java / 下载 / 账号）', tag: '页面', run: () => navigate('settings') },
+    { label: '启动当前选中实例', tag: '操作', run: () => launchSelected() },
+    { label: '切换浅色外观', tag: '外观', run: () => setThemeMode('light') },
+    { label: '切换深色外观', tag: '外观', run: () => setThemeMode('dark') },
+    { label: '切换 OLED 纯黑外观', tag: '外观', run: () => setThemeMode('oled') },
+    { label: '开关镜面追光高光', tag: '外观', run: () => toggleCfgBool('enable_specular_highlight') },
+    { label: '开关 MCIM 国内资源加速镜像', tag: '网络', run: () => toggleCfgBool('prefer_mcim_mirror') },
+    { label: '展开 / 收起右侧栏 (Ctrl+B)', tag: '视图', run: () => toggleRightDrawer() },
+    { label: '开始 NCRE Python 100 分全真模拟考', tag: '考试', run: () => startExam() },
+    { label: '上传实时启动日志到 mclo.gs', tag: '排障', run: () => uploadLiveLogs() },
+    { label: '刷新本地实例、Java 与皮肤', tag: '操作', run: () => refreshLocal() },
+  ];
+  for (const inst of S.instances.filter((i) => !i.is_broken)) {
+    base.push({ label: `启动实例：${inst.id}`, tag: inst.loader || 'Vanilla', run: () => launchById(inst.id) });
+  }
+  const q = (S.paletteQuery || '').trim().toLowerCase();
+  return q ? base.filter((x) => x.label.toLowerCase().includes(q) || x.tag.toLowerCase().includes(q)) : base;
+}
+
+function renderPaletteRowsHtml() {
+  const items = buildPaletteItems().slice(0, 14);
+  if (S.paletteIdx >= items.length) S.paletteIdx = 0;
+  return items.map((it, i) => `<button class="palette-row ${i === S.paletteIdx ? 'selected' : ''}" data-act="palette-run" data-idx="${i}">
+    <span style="font-weight:${i === S.paletteIdx ? 700 : 500}">${esc(it.label)}</span>
+    <span class="badge-neutral">${esc(it.tag)}</span>
+  </button>`).join('') || '<div style="padding:18px;text-align:center;color:var(--t3)">无匹配命令</div>';
+}
+
+function openPalette() {
+  S.paletteOpen = true;
+  S.paletteQuery = '';
+  S.paletteIdx = 0;
+  const pEl = document.getElementById('palette-overlay');
+  pEl.className = 'overlay-layer top-align';
+  pEl.innerHTML = `<div class="modal-card palette-card" data-stop-close>
+    <div class="row" style="gap:10px">
+      <span style="color:var(--accent);display:flex">${icon('search', 16)}</span>
+      <input id="palette-input" class="glass-input flex-1" placeholder="输入命令、实例名或页面（↑/↓ 选择，Enter 执行，Esc 关闭）" value="" />
+    </div>
+    <div class="palette-list" id="palette-list-slot">${renderPaletteRowsHtml()}</div>
+  </div>`;
+  playPopupIn(pEl, pEl.firstElementChild, 'palette');
+  requestAnimationFrame(() => document.getElementById('palette-input')?.focus());
+}
+
+function closePalette() {
+  if (!S.paletteOpen) return;
+  S.paletteOpen = false;
+  const pEl = document.getElementById('palette-overlay');
+  playPopupOut(pEl, pEl.firstElementChild, 'palette', () => {
+    if (!S.paletteOpen) pEl.innerHTML = '';
+  });
+}
+
+function updatePaletteListOnly() {
+  const slot = document.getElementById('palette-list-slot');
+  if (slot) slot.innerHTML = renderPaletteRowsHtml();
+}
+
+function openNotifs() {
+  S.notifOpen = true;
+  S.unreadNotifs = false;
+  renderTopbar();
+  const nEl = document.getElementById('notif-overlay');
+  nEl.className = 'overlay-layer notif-align';
+  nEl.innerHTML = `<div class="modal-card col" style="width:360px;padding:14px;gap:8px" data-stop-close>
+    <div class="row-between"><b>通知中心</b><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="toggle-notifs">关闭</button></div>
+    <div class="col" style="gap:6px;max-height:360px;overflow-y:auto">
+      ${S.notifications.map((n) => `<div class="glass-card-sm" style="padding:9px 11px;font-size:12px;color:var(--t2)">${esc(n)}</div>`).join('')}
+    </div>
+  </div>`;
+  playPopupIn(nEl, nEl.firstElementChild, 'notif');
+}
+
+function closeNotifs() {
+  if (!S.notifOpen) return;
+  S.notifOpen = false;
+  const nEl = document.getElementById('notif-overlay');
+  playPopupOut(nEl, nEl.firstElementChild, 'notif', () => {
+    if (!S.notifOpen) nEl.innerHTML = '';
+  });
+}
+
+function openModal(modalObj) {
+  const alreadyOpen = !!S.modal;
+  S.modal = modalObj;
+  const mEl = document.getElementById('modal-overlay');
+  if (alreadyOpen && mEl.firstElementChild) {
+    updateModalBody();
+    return;
+  }
+  mEl.className = 'overlay-layer';
+  mEl.innerHTML = `<div class="modal-card" style="width:${modalObj.width || '470px'};max-width:92vw" data-stop-close>${renderModalBody(modalObj)}</div>`;
+  playPopupIn(mEl, mEl.firstElementChild, 'modal');
+  requestAnimationFrame(() => syncSegmentedThumbs(false, mEl));
+}
+
+function updateModalBody() {
+  const mEl = document.getElementById('modal-overlay');
+  if (!S.modal || !mEl?.firstElementChild) return;
+  rememberSegPositions(mEl);
+  mEl.firstElementChild.style.width = S.modal.width || '470px';
+  mEl.firstElementChild.innerHTML = renderModalBody(S.modal);
+  requestAnimationFrame(() => syncSegmentedThumbs(true, mEl));
+}
+
+function closeModal() {
+  if (!S.modal) return;
+  S.modal = null;
+  const mEl = document.getElementById('modal-overlay');
+  playPopupOut(mEl, mEl.firstElementChild, 'modal', () => {
+    if (!S.modal) mEl.innerHTML = '';
+  });
+}
+
+function renderModalBody(m) {
+  if (m.type === 'login') {
+    const title = m.kind === 'microsoft' ? '添加 Microsoft 正版账户' : m.kind === 'yggdrasil' ? '添加第三方外置登录账号 (Yggdrasil)' : '添加离线账户';
+    return `<div class="col" style="gap:12px">
+      <div class="row-between"><b style="font-size:17px">${title}</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
+      ${m.kind === 'microsoft' ? `
+        <div style="font-size:12.5px;color:var(--t2);line-height:1.6">1. 点击下方按钮打开微软官方授权页并登录。<br/>2. 跳转到空白页后，复制浏览器地址栏完整 URL（或 <code>code=</code> 参数）粘贴到下方。</div>
+        <button class="btn-ghost" data-act="open-ms-browser">${icon('external', 14)} 在浏览器打开微软登录页</button>
+        <input class="glass-input" placeholder="粘贴回调 URL 或授权码 (code=...)" value="${esc(m.in1 || '')}" data-mbind="in1" />
+      ` : m.kind === 'yggdrasil' ? `
+        <div class="row">
+          <input class="glass-input flex-1" placeholder="皮肤站 API Root (如 https://littleskin.cn/api/yggdrasil)" value="${esc(m.in1 || '')}" data-mbind="in1" />
+          <button class="btn-ghost" data-act="test-ygg">测试连接</button>
+        </div>
+        ${m.yggStatus ? `<div style="font-size:12px;color:var(--accent)">${esc(m.yggStatus)}</div>` : ''}
+        <input class="glass-input" placeholder="邮箱 / 用户名" value="${esc(m.in2 || '')}" data-mbind="in2" />
+        <input class="glass-input" type="password" placeholder="密码" value="${esc(m.in3 || '')}" data-mbind="in3" />
+      ` : `
+        <input class="glass-input" placeholder="输入离线角色名 (3~16 位字母/数字/下划线)" value="${esc(m.in1 || '')}" data-mbind="in1" />
+      `}
+      ${m.err ? `<div style="font-size:12.5px;color:var(--danger)">${esc(m.err)}</div>` : ''}
+      <div class="row" style="justify-content:flex-end;margin-top:4px">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-primary" data-act="submit-login" ${m.busy ? 'disabled' : ''}>${m.busy ? '登录验证中...' : '确认登录'}</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'create-wizard') {
+    const mk = S.manifestKind || 'release';
+    const vers = (S.manifestVersions || []).filter((v) => {
+      if (mk === 'release') return v.kind === 'release';
+      if (mk === 'snapshot') return v.kind === 'snapshot';
+      if (mk === 'april') return /13w|15w14a|1\.rv|3d|20w14|22w13|23w13|24w14|25w14/i.test(v.id);
+      return v.kind === 'old_beta' || v.kind === 'old_alpha';
+    }).slice(0, 60);
+    const curMc = S.wizardMc?.id || vers[0]?.id || '';
+    const baseDir = S.cfg.game_path || '.minecraft';
+    const targetPreview = S.wizardDirMode === 1
+      ? `${baseDir}\\versions\\${S.wizardCustomName?.trim() || curMc || '<版本名>'}`
+      : baseDir;
+
+    return `<div class="col" style="gap:14px">
+      <div class="row-between">
+        <div class="row" style="gap:10px"><div class="news-icon">${icon('cube', 17)}</div><b style="font-size:17px">创建新实例</b></div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      <!-- Exact r4b-dark-wizard.png top name + icon square -->
+      <div class="row" style="gap:14px;align-items:flex-end">
+        <div class="flex-1">
+          <div style="font-size:12.5px;font-weight:700;margin-bottom:5px">实例名称</div>
+          <input class="glass-input" style="width:100%" placeholder="例如：1.21 生存整合包（留空自动命名）" value="${esc(S.wizardCustomName)}" data-bind="wizardCustomName" />
+        </div>
+        <div class="col" style="align-items:center;gap:4px">
+          <div style="font-size:11px;color:var(--t3)">图标</div>
+          <div class="hero-inst-icon" style="width:44px;height:44px;border-radius:12px">${icon('cube', 20)}</div>
+        </div>
+      </div>
+
+      <!-- Directory Isolation Mode (3-seg pill matching r4b-dark-wizard.png) -->
+      <div>
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">目录模式</div>
+        <div class="seg-control" data-seg="wiz-dir">
+          <div class="seg-thumb"></div>
+          ${[[0, '默认目录'], [1, '版本隔离'], [2, '版本共享']].map(([k, l]) =>
+            `<button class="seg-btn ${S.wizardDirMode === k ? 'active' : ''}" data-act="wiz-dir-mode" data-val="${k}">${l}</button>`).join('')}
+        </div>
+        <div class="truncate" style="margin-top:6px;padding:6px 10px;border-radius:9px;background:var(--surface-pill);font-size:11.5px;color:var(--t3)" title="${esc(targetPreview)}">安装路径：${esc(targetPreview)}</div>
+      </div>
+
+      <!-- Game Version (4-seg pill + dropdown + source + refresh) -->
+      <div>
+        <div class="row-between" style="margin-bottom:6px">
+          <span style="font-size:12.5px;font-weight:700">游戏版本</span>
+          <span class="badge-neutral">${S.cfg.download_source === 'bmclapi' ? 'BMCLAPI 镜像' : 'Mojang 官方'}</span>
+        </div>
+        <div class="seg-control" data-seg="mkind" style="margin-bottom:8px">
+          <div class="seg-thumb"></div>
+          ${[['release', '正式版'], ['snapshot', '快照'], ['april', '愚人节版'], ['old', '远古版']].map(([k, l]) =>
+            `<button class="seg-btn ${mk === k ? 'active' : ''}" data-act="wiz-mkind" data-val="${k}">${l}</button>`).join('')}
+        </div>
+        <div class="row" style="gap:8px">
+          ${S.manifestLoading
+            ? '<div class="flex-1" style="font-size:12px;color:var(--t3);padding:8px 0">正在从镜像获取 Minecraft 版本列表...</div>'
+            : `<div class="flex-1">${renderGlassDropdown({
+                id: 'wiz-mc-dd',
+                bindKey: 'wizMc',
+                value: curMc,
+                variant: 'tall',
+                width: '100%',
+                options: vers.map((v) => ({ val: v.id, label: `${v.id} (${(v.release_time || '').slice(0, 10)})` })),
+              })}</div>`}
+          <button class="btn-ghost" style="min-height:40px;padding:0 14px" data-act="wiz-refresh-manifest">${icon('refresh', 13)} 刷新</button>
+        </div>
+      </div>
+
+      <!-- Mod Loader (6-seg pill) -->
+      <div>
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">模组加载器</div>
+        <div class="seg-control" data-seg="wiz-loader" style="flex-wrap:wrap">
+          <div class="seg-thumb"></div>
+          ${[['vanilla', '原版'], ['fabric', 'Fabric'], ['forge', 'Forge'], ['neoforge', 'NeoForge'], ['quilt', 'Quilt'], ['optifine', 'OptiFine']].map(([k, l]) =>
+            `<button class="seg-btn ${S.wizardLoaderKind === k ? 'active' : ''}" data-act="wiz-loader-kind" data-val="${k}">${l}</button>`).join('')}
+        </div>
+        ${S.wizardLoaderKind !== 'vanilla' ? `<div style="margin-top:8px">
+          ${S.wizardLoaderLoading ? '<span style="font-size:12px;color:var(--t3)">正在获取加载器版本...</span>' : renderGlassDropdown({
+              id: 'wiz-loader-dd',
+              bindKey: 'wizLoaderVer',
+              value: S.wizardLoaderSelected,
+              variant: 'tall',
+              width: '100%',
+              options: S.wizardLoaderVersions.length
+                ? S.wizardLoaderVersions.slice(0, 30).map((lv) => ({ val: lv.version, label: `${lv.version}${lv.stable ? ' (稳定)' : ''}` }))
+                : [{ val: '', label: '该版本暂无构建' }],
+            })}
+        </div>` : ''}
+      </div>
+
+      <div class="row" style="justify-content:flex-end;margin-top:6px">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-primary" data-act="wiz-install-confirm" ${S.installingVanilla ? 'disabled' : ''}>${icon('plus', 14)} ${S.installingVanilla ? '正在下载安装...' : '创建并安装实例'}</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'install-picker') {
+    const valid = S.instances.filter((i) => !i.is_broken);
+    return `<div class="col" style="gap:12px">
+      <div class="row-between"><b style="font-size:16px">安装资源：${esc(trunc(m.title, 26))}</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
+      <div style="font-size:12px;color:var(--t3)">文件：${esc(m.filename)}</div>
+      <div class="col" style="gap:6px;max-height:220px;overflow-y:auto">
+        ${valid.map((i) => `<button class="glass-card-sm row-between" style="padding:9px 12px;cursor:pointer;${m.instanceId === i.id ? 'background:var(--accent-soft);border-color:var(--accent-border)' : ''}" data-act="picker-sel-inst" data-id="${esc(i.id)}">
+          <b style="color:${m.instanceId === i.id ? 'var(--accent)' : 'var(--t1)'}">${esc(i.id)}</b>
+          <span class="badge-neutral">${esc(i.loader)} · ${esc(i.mc_version)}</span>
+        </button>`).join('')}
+      </div>
+      ${(m.deps || []).length ? `<div class="row-between"><span style="font-size:12.5px">自动下载 ${m.deps.length} 个必需前置依赖</span><button class="ios-switch ${m.downloadDeps ? 'on' : ''}" data-act="picker-toggle-deps"></button></div>` : ''}
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="confirm-mod-install" data-to-inst="0">仅下载文件</button>
+        <button class="btn-primary" data-act="confirm-mod-install" data-to-inst="1">安装到所选实例</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'skin-upload') {
+    return `<div class="col" style="gap:12px">
+      <b style="font-size:16px">确认将皮肤应用到当前账号？</b>
+      <div style="font-size:13px;color:var(--t2);line-height:1.6">皮肤：<b>${esc(m.skinName)}</b><br/>模型：<b>${S.cfg.skin_slim ? 'Slim 纤细手臂' : 'Classic 经典手臂'}</b><br/>微软正版账号将直接通过 Mojang Services API 实时上传同步。</div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-primary" data-act="confirm-upload-skin">确认上传并应用</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'skin-del') {
+    return `<div class="col" style="gap:12px">
+      <b style="font-size:16px">将本地皮肤移入回收站？</b>
+      <div style="font-size:12.5px;color:var(--t3);word-break:break-all">${esc(m.path)}</div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-danger" data-act="confirm-del-skin">移入回收站</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'clone') {
+    return `<div class="col" style="gap:12px">
+      <b style="font-size:16px">克隆实例：${esc(m.srcId)}</b>
+      <input class="glass-input" value="${esc(m.newName || '')}" data-mbind="newName" placeholder="输入新实例名称" />
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-primary" data-act="confirm-clone">确认克隆</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'delete') {
+    return `<div class="col" style="gap:12px">
+      <b style="font-size:16px;color:var(--danger)">永久删除实例「${esc(m.id)}」？</b>
+      <div style="font-size:12.5px;color:var(--t2)">该操作将删除此实例的独立版本文件夹及配置文件，请确保重要存档已备份。</div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-danger" data-act="confirm-delete">确认删除</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'crash') {
+    return `<div class="col" style="gap:12px">
+      <b style="font-size:17px;color:var(--danger)">游戏异常退出 (Exit Code ${m.code})</b>
+      <pre class="glass-card-sm mono" style="padding:12px;max-height:240px;overflow:auto;font-size:11.5px;white-space:pre-wrap">${esc(m.tail)}</pre>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="close-modal">关闭</button>
+        <button class="btn-primary" data-act="open-crash-lab">前往实验室离线诊断</button>
+      </div>
+    </div>`;
+  }
+  return '';
+}
+
+// ── Navigation & Core Async Actions ──────────────────────────────────────────
+function toggleRightDrawer() {
+  S.rightDrawerOpen = !S.rightDrawerOpen;
+  syncRightDrawerFrame(true);
+}
+
+async function navigate(page, record = true) {
+  closeGlassDd(true);
+  if (S.page === page) return;
+  const oldNav = PAGE_META[S.page]?.nav ?? 0;
+  const newNav = PAGE_META[page]?.nav ?? 0;
+  S.navDir = newNav >= oldNav ? 1 : -1;
+  S.page = page;
+  if (page !== 'home') S.homeEditMode = false;
+  S.accountDropdownOpen = false;
+  if (record) {
+    S.navHistory = S.navHistory.slice(0, S.navCursor + 1);
+    S.navHistory.push(page);
+    S.navCursor = S.navHistory.length - 1;
+  }
+  renderAll(true);
+
+  if (page === 'resources' && !S.modrinthHits.length && !S.modrinthLoading) searchResources();
+  if (page === 'version-settings') loadVersionSettingsData();
+  if (page === 'download' && !S.manifestVersions.length) loadManifest();
+}
+
+async function saveCfg() {
+  applyTheme(S.cfg, S.osAccentHex);
+  S.cfg = await invoke('save_config', { cfg: S.cfg });
+  if (S.page === 'version-settings') await syncInstanceProfile();
+}
+
+async function syncInstanceProfile() {
+  const inst = S.selectedInstance();
+  if (!inst) return;
+  const p = {
+    custom_icon_path: S.instProfile?.custom_icon_path || '',
+    update_channel: S.instProfile?.update_channel || S.cfg.update_channel || 'release',
+    custom_window: true,
+    fullscreen: !!S.cfg.window_fullscreen,
+    maximize: !!S.cfg.window_maximize,
+    width: Number(S.cfg.window_width) || 854,
+    height: Number(S.cfg.window_height) || 480,
+    window_title: S.cfg.window_title || '',
+    custom_java: S.instProfile?.custom_java !== false && !!(S.cfg.java_path || '').trim(),
+    java_path: S.cfg.java_path || '',
+    custom_memory: S.instProfile?.custom_memory !== false,
+    max_ram_mb: Number(S.cfg.max_ram_mb) || 4096,
+    custom_jvm_args: !!(S.cfg.extra_jvm_args || '').trim(),
+    jvm_args: S.cfg.extra_jvm_args || '',
+    custom_env_vars: !!(S.cfg.env_vars || '').trim(),
+    env_vars: S.cfg.env_vars || '',
+    custom_hooks: !!((S.cfg.pre_launch_cmd || '').trim() || (S.cfg.post_exit_cmd || '').trim()),
+    pre_launch_cmd: S.cfg.pre_launch_cmd || '',
+    post_exit_cmd: S.cfg.post_exit_cmd || '',
+    hook_timeout_secs: Number(S.cfg.hook_timeout_secs) || 60,
+    extra_game_args: S.cfg.extra_game_args || '',
+    ignore_java_warning: !!S.cfg.ignore_java_warning,
+    skip_integrity_check: !!S.cfg.skip_integrity_check,
+    disable_mod_update_check: !!S.cfg.disable_mod_update_check,
+  };
+  S.instProfile = p;
+  await invoke('save_instance_profile', { instanceId: inst.id, profile: p }).catch(() => {});
+}
+
+// Non-destructive boolean toggle: toggles .on IN-PLACE so iOS switch spring animation plays!
+function toggleCfgBool(key, btnEl = null, after = null) {
+  S.cfg[key] = !S.cfg[key];
+  if (btnEl?.classList?.contains('ios-switch')) {
+    btnEl.classList.toggle('on', !!S.cfg[key]);
+  }
+  applyTheme(S.cfg, S.osAccentHex);
+  saveCfg().then(() => {
+    if (key === 'privacy_mode') renderRightDrawer(false);
+    if (key === 'home_compact' && S.page === 'home') {
+      document.getElementById('home-widgets-grid')?.classList.toggle('compact', !!S.cfg.home_compact);
+      const cap = document.getElementById('home-capsule-slot');
+      if (cap) cap.innerHTML = renderHomeFloatCapsule(S);
+    }
+    if (key === 'follow_system_accent' && S.page === 'settings') {
+      document.querySelectorAll('.accent-chip').forEach((ch) => {
+        const act = !S.cfg.follow_system_accent && (S.cfg.accent_color || 'green').toLowerCase() === ch.dataset.val;
+        ch.classList.toggle('active', act);
+      });
+    }
+    after?.();
+  });
+}
+
+// Instant zero-flash theme mode switch (glides seg-thumb in-place!)
+function setThemeMode(mode) {
+  S.cfg.theme_mode = mode;
+  applyTheme(S.cfg, S.osAccentHex);
+  const seg = document.querySelector('[data-seg="theme-mode"]');
+  if (seg) {
+    seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === mode));
+    syncSegmentedThumbs(true, seg.parentElement);
+  }
+  saveCfg();
+}
+
+function applyWallpaperUrl(url) {
+  const el = document.getElementById('wallpaper-img');
+  if (!el) return;
+  const src = url || 'assets/cirno_bg.png';
+  el.style.backgroundImage = `url("${src}")`;
+}
+
+async function refreshLocal() {
+  S.statusText = '正在扫描本地实例与环境...';
+  renderTopbar();
+  try {
+    const env = await invoke('scan_local_env');
+    S.instances = env.instances || [];
+    S.javas = env.javas || [];
+    S.skins = env.skins || [];
+    S.worlds = env.worlds || [];
+    S.mods = env.mods || [];
+    S.cacheBytes = env.cache_bytes || 0;
+    S.allGameDirs = env.all_game_dirs || [];
+    if (env.selected_version) S.cfg.selected_version = env.selected_version;
+    S.wallpaperDataUrl = env.wallpaper_data_url;
+    applyWallpaperUrl(S.wallpaperDataUrl);
+    if (S.selectedSkinIdx >= S.skins.length) S.selectedSkinIdx = 0;
+    if (S.skins[S.selectedSkinIdx]) S.cfg.skin_slim = !!S.skins[S.selectedSkinIdx].default_slim;
+    const validCount = S.instances.filter((i) => !i.is_broken).length;
+    S.statusText = `已就绪 · ${validCount} 个本地实例`;
+    afterPageAnim(() => renderAll(false));
+  } catch (e) {
+    toast('error', '本地扫描失败', String(e));
+  }
+}
+
+async function searchResources(animateResults = true) {
+  S.modrinthLoading = true;
+  if (S.page === 'resources') {
+    const slot = document.getElementById('res-results-slot');
+    if (slot) slot.innerHTML = renderResourcesResults(S);
+  }
+  const isFeatured = !S.resourceExpandedAll && !S.resourceQuery?.trim() && !S.resourceCat && S.resourceEnv === 'all' && !S.resourceVer && S.resourcePage === 0;
+  try {
+    const primaryReq = invoke('search_resources', {
+      source: S.resourceSource,
+      kind: S.resourceKind,
+      query: S.resourceQuery,
+      category: S.resourceCat,
+      env: S.resourceEnv,
+      gameVersion: S.resourceVer,
+      sort: S.resourceSort,
+      offset: S.resourcePage * S.resourcePageSize,
+      limit: S.resourcePageSize,
+    });
+    const newestReq = isFeatured
+      ? invoke('search_resources', {
+          source: S.resourceSource,
+          kind: S.resourceKind,
+          query: '',
+          category: '',
+          env: 'all',
+          gameVersion: '',
+          sort: 'updated',
+          offset: 0,
+          limit: 6,
+        }).catch(() => ({ hits: [] }))
+      : Promise.resolve(null);
+
+    const [res, newestRes] = await Promise.all([primaryReq, newestReq]);
+    S.modrinthHits = res.hits || [];
+    S.modrinthTotalHits = res.total_hits || 0;
+    S.modrinthSourceLabel = res.source_label || 'Modrinth';
+    if (newestRes) S.modrinthNewestHits = newestRes.hits || [];
+  } catch (e) {
+    toast('error', '资源加载失败', String(e));
+  } finally {
+    S.modrinthLoading = false;
+    if (S.page === 'resources') {
+      afterPageAnim(() => {
+        const slot = document.getElementById('res-results-slot');
+        if (slot) {
+          if (animateResults) {
+            playContentCrossfade(slot, renderResourcesResults(S), { offsetY: 12, fromScale: 0.985, enterMs: 240, leaveMs: 120 });
+            slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st, { maxItems: 6, stepMs: 36, capMs: 180, itemMs: 220, offsetY: -8 }));
+          } else {
+            slot.innerHTML = renderResourcesResults(S);
+          }
+        }
+      });
+    }
+  }
+}
+
+async function openResourceDetail(pid) {
+  S.detailLoading = true;
+  S.detailTab = 'description';
+  S.detailTranslated = null;
+  S.detailProject = null;
+  S.detailVersions = [];
+  await navigate('res-detail');
+  try {
+    const res = await invoke('get_resource_detail', { projectId: pid });
+    S.detailProject = res.project;
+    S.detailVersions = res.versions || [];
+  } catch (e) {
+    toast('error', '读取资源详情失败', String(e));
+  } finally {
+    S.detailLoading = false;
+    afterPageAnim(() => {
+      if (S.page === 'res-detail') {
+        renderPage(false);
+        renderRightDrawer(true);
+      }
+    });
+  }
+}
+
+async function loadVersionSettingsData(updateSlotOnly = false) {
+  const inst = S.selectedInstance();
+  if (!inst) return;
+  try {
+    S.instProfile = await invoke('load_instance_profile', { instanceId: inst.id });
+    if (S.instProfile?.custom_icon_path) {
+      S.instIconDataUrl = await invoke('read_wallpaper_data_url', { path: S.instProfile.custom_icon_path }).catch(() => null);
+    } else {
+      S.instIconDataUrl = null;
+    }
+    const scan = await invoke('scan_instance_content', { instanceId: inst.id, subTab: S.vsContentSub });
+    if (S.vsContentSub === 'mods') S.mods = scan.mods || [];
+    else S.vsGenericContent = scan.generic || [];
+
+    // Probe counts for all 6 content tabs in parallel (matching r4b-light-vs-mods.png!)
+    const subKeys = ['resourcepacks', 'shaderpacks', 'worlds', 'screenshots', 'logs'];
+    const scans = await Promise.all(subKeys.map((k) =>
+      invoke('scan_instance_content', { instanceId: inst.id, subTab: k }).catch(() => ({ generic: [] }))
+    ));
+    const counts = {};
+    subKeys.forEach((k, idx) => { counts[k] = (scans[idx]?.generic || []).length; });
+    S.vsContentCounts = counts;
+
+    afterPageAnim(() => {
+      if (S.page !== 'version-settings') return;
+      const slot = document.getElementById('vs-content-slot');
+      if (updateSlotOnly && slot) {
+        rememberSegPositions(slot);
+        slot.innerHTML = renderVsTabBody(S);
+        requestAnimationFrame(() => syncSegmentedThumbs(true, slot));
+      } else if (slot) {
+        rememberSegPositions(slot);
+        slot.innerHTML = renderVsTabBody(S);
+        requestAnimationFrame(() => syncSegmentedThumbs(false, slot));
+      }
+    });
+  } catch (_) {}
+}
+
+async function loadManifest() {
+  S.manifestLoading = true;
+  try {
+    S.manifestVersions = await invoke('fetch_version_manifest');
+    if (!S.wizardMc) S.wizardMc = S.manifestVersions.find((v) => v.kind === 'release') || S.manifestVersions[0] || null;
+  } catch (e) {
+    toast('error', '获取版本清单失败', String(e));
+  } finally {
+    S.manifestLoading = false;
+    if (S.modal?.type === 'create-wizard') updateModalBody();
+  }
+}
+
+async function fetchWizardLoaders(mcVer, kind) {
+  S.wizardLoaderKind = kind;
+  S.wizardLoaderVersions = [];
+  S.wizardLoaderSelected = '';
+
+  const updateLoaderUi = () => {
+    if (S.modal?.type === 'create-wizard') updateModalBody();
+    if (S.page === 'loader-sel') {
+      document.querySelectorAll('[data-loader-card]').forEach((card) => {
+        const k = card.dataset.loaderCard;
+        const active = S.wizardLoaderKind === k;
+        card.style.borderColor = active ? 'var(--accent)' : '';
+        card.querySelector('.acc-chevron')?.classList.toggle('open', active);
+        card.querySelector(`[data-loader-acc="${k}"]`)?.classList.toggle('open', active);
+        const body = card.querySelector(`[data-loader-body="${k}"]`);
+        if (body && active) body.innerHTML = renderLoaderVersionChips(S, k, LOADER_NAMES[k] || k);
+      });
+      const badge = document.getElementById('loader-selected-badge');
+      if (badge) {
+        badge.textContent = S.wizardLoaderKind === 'vanilla'
+          ? '纯原版 Vanilla（未附加加载器）'
+          : `${S.wizardLoaderKind.toUpperCase()} ${S.wizardLoaderSelected || ''}`;
+      }
+    }
+  };
+
+  if (kind === 'vanilla') { updateLoaderUi(); return; }
+  S.wizardLoaderLoading = true;
+  updateLoaderUi();
+  try {
+    const list = await invoke('fetch_loader_versions', { mcVersion: mcVer, kind });
+    S.wizardLoaderVersions = list || [];
+    S.wizardLoaderSelected = S.wizardLoaderVersions[0]?.version || '';
+  } catch (e) {
+    toast('error', '获取加载器版本失败', String(e));
+  } finally {
+    S.wizardLoaderLoading = false;
+    updateLoaderUi();
+  }
+}
+
+async function launchById(id, quickPlayServer = null) {
+  S.statusText = `正在启动 ${id}...`;
+  renderTopbar();
+  toast('info', `正在启动 ${id}`, '正在校验账户令牌、依赖库与原生 DLL...');
+  if (S.cfg.show_launch_log_on_start) await navigate('logs');
+  try {
+    const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer });
+    S.runningPid = pid;
+    S.statusText = `正在运行 (PID ${pid})`;
+    toast('success', `游戏已启动 (PID ${pid})`, id);
+    renderTopbar();
+  } catch (e) {
+    S.statusText = '启动失败';
+    S.launchLogs.push(`[ERROR] ${e}`);
+    toast('error', '启动失败', String(e));
+    renderTopbar();
+    if (S.page === 'logs') {
+      const box = document.getElementById('live-log-box');
+      if (box) { box.innerHTML = renderLaunchLogLines(S); box.scrollTop = box.scrollHeight; }
+    }
+  }
+}
+
+function launchSelected() {
+  const inst = S.selectedInstance();
+  if (!inst) return toast('warn', '尚未安装游戏实例', '请前往下载页创建实例');
+  launchById(inst.id);
+}
+
+async function uploadLiveLogs() {
+  toast('info', '正在上传日志到 mclo.gs...', '已自动脱敏 accessToken');
+  try {
+    const url = await invoke('upload_logs_mclogs', { lines: S.launchLogs });
+    await navigator.clipboard.writeText(url).catch(() => {});
+    toast('success', 'mclo.gs 上传成功（链接已复制）', url);
+  } catch (e) {
+    toast('error', '上传失败', String(e));
+  }
+}
+
+async function ensureQuizBankLoaded() {
+  if (S.quizBank) return;
+  const res = await invoke('get_quiz_bank_cmd');
+  S.quizBank = res.bank;
+  S.quizProgress = res.progress;
+  const firstCode = S.quizBank.codes[0];
+  if (firstCode && !S.quizCodeInput) S.quizCodeInput = firstCode.template || '';
+}
+
+let examTimer = null;
+async function startExam() {
+  await ensureQuizBankLoaded();
+  S.activeLabTool = 'quiz';
+  S.quizMode = 'exam';
+  S.examPaper = await invoke('generate_exam_paper_cmd');
+  if (examTimer) clearInterval(examTimer);
+  examTimer = setInterval(async () => {
+    if (!S.examPaper || S.examPaper.submitted) { clearInterval(examTimer); return; }
+    if (S.examPaper.remaining_secs > 0) {
+      S.examPaper.remaining_secs -= 1;
+      if (S.page === 'lab' && S.activeLabTool === 'quiz' && S.quizMode === 'exam') {
+        const el = document.querySelector('.exam-layout .mono');
+        if (el) {
+          const m = String(Math.floor(S.examPaper.remaining_secs / 60)).padStart(2, '0');
+          const s = String(S.examPaper.remaining_secs % 60).padStart(2, '0');
+          el.textContent = `剩余时间 ${m}:${s}`;
+        }
+      }
+    } else {
+      clearInterval(examTimer);
+      const [paper, prog] = await invoke('submit_exam_paper_cmd', { paper: S.examPaper });
+      S.examPaper = paper;
+      S.quizProgress = prog;
+      toast('warn', '时间到，已自动交卷', `总分 ${(paper.choice_score + paper.code_score).toFixed(1)} / 100`);
+      renderPage(false);
+    }
+  }, 1000);
+  if (S.page !== 'lab') await navigate('lab');
+  else renderPage(false);
+}
+
+// ── Global Delegated Click, Select, Input & Shortcut Handlers ────────────────
+document.addEventListener('dblclick', (ev) => {
+  if (ev.target?.closest?.('[data-tauri-drag-region]')) appWindow.toggleMaximize();
+});
+
+document.addEventListener('click', async (ev) => {
+  // Dismiss custom iOS 26 glass dropdown on outside click
+  if (activeGlassDd && !ev.target.closest('.glass-dd') && !ev.target.closest('.glass-dd-menu')) {
+    closeGlassDd();
+  }
+
+  // Overlay backdrop dismiss (with real reverse exit animation!)
+  const ov = ev.target.closest('.overlay-layer');
+  if (ov && !ev.target.closest('[data-stop-close]') && !ev.target.closest('[data-act]')) {
+    if (ov.id === 'notif-overlay') closeNotifs();
+    if (ov.id === 'palette-overlay') closePalette();
+    if (ov.id === 'modal-overlay') closeModal();
+    return;
+  }
+
+  const btn = ev.target.closest('[data-act]');
+  if (!btn) return;
+  const act = btn.dataset.act;
+  const val = btn.dataset.val;
+  const id = btn.dataset.id;
+
+  if (btn.tagName === 'A') ev.preventDefault();
+
+  switch (act) {
+    case 'win-min': appWindow.minimize(); break;
+    case 'win-max': appWindow.toggleMaximize(); break;
+    case 'win-close': appWindow.close(); break;
+    case 'nav': navigate(btn.dataset.page); break;
+    case 'nav-back': if (S.navCursor > 0) { S.navCursor--; navigate(S.navHistory[S.navCursor], false); } break;
+    case 'nav-fwd': if (S.navCursor + 1 < S.navHistory.length) { S.navCursor++; navigate(S.navHistory[S.navCursor], false); } break;
+    case 'dismiss-toast': dismissToastNode(btn.closest('.toast-item')); break;
+    case 'copy-text':
+      await navigator.clipboard.writeText(btn.dataset.text || '').catch(() => {});
+      toast('success', '已复制到剪贴板', btn.dataset.label || '');
+      break;
+    case 'open-url': invoke('open_external', { target: btn.dataset.url }); break;
+    case 'open-path': invoke('open_external', { target: btn.dataset.path }); break;
+    case 'open-logs-dir': invoke('open_logs_dir'); break;
+    case 'open-active-folder': {
+      const inst = S.selectedInstance();
+      invoke('open_external', { target: inst ? inst.version_dir : S.cfg.game_path });
+      break;
+    }
+    case 'open-inst-folder': {
+      const inst = S.instances.find((i) => i.id === id);
+      invoke('open_external', { target: inst ? inst.version_dir : S.cfg.game_path });
+      break;
+    }
+    case 'toggle-notifs': S.notifOpen ? closeNotifs() : openNotifs(); break;
+    case 'toggle-palette': S.paletteOpen ? closePalette() : openPalette(); break;
+    case 'palette-run': {
+      const item = buildPaletteItems()[Number(btn.dataset.idx)];
+      closePalette();
+      if (item) item.run();
+      break;
+    }
+    case 'close-modal': closeModal(); break;
+
+    // ── Home Minimal <-> Grid Overlapped Crossfade & Animated Widget Edit ──
+    case 'set-home-minimal': {
+      const nextMin = val === '1';
+      if (S.cfg.home_minimal === nextMin) break;
+      S.cfg.home_minimal = nextMin;
+      if (nextMin) S.homeEditMode = false;
+      saveCfg();
+      const cap = document.getElementById('home-capsule-slot');
+      const slot = document.getElementById('home-content-slot');
+      if (cap && slot) {
+        rememberSegPositions(cap);
+        cap.innerHTML = renderHomeFloatCapsule(S);
+        requestAnimationFrame(() => syncSegmentedThumbs(true, cap));
+        playContentCrossfade(slot, renderHomeInner(S), { offsetY: nextMin ? -16 : 16, fromScale: 0.95, enterMs: 250, leaveMs: 150, easing: EASE_OVERSHOOT });
+        if (!nextMin) {
+          const grid = document.getElementById('home-widgets-grid');
+          if (grid) playStagger(grid, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 220, offsetY: -8 });
+        }
+        renderRightDrawer(false);
+      } else {
+        renderPage(true); renderRightDrawer(false);
+      }
+      break;
+    }
+    case 'toggle-home-edit': {
+      S.homeEditMode = !S.homeEditMode;
+      if (S.homeEditMode) S.rightDrawerOpen = true;
+      const cap = document.getElementById('home-capsule-slot');
+      const slot = document.getElementById('home-content-slot');
+      if (cap && slot) {
+        cap.innerHTML = renderHomeFloatCapsule(S);
+        requestAnimationFrame(() => syncSegmentedThumbs(false, cap));
+        playContentCrossfade(slot, renderHomeInner(S), { offsetY: 8, fromScale: 0.985, enterMs: 210, leaveMs: 120, easing: EASE_OUT });
+      } else {
+        renderPage(false);
+      }
+      renderRightDrawer(true);
+      break;
+    }
+    case 'toggle-home-compact': toggleCfgBool('home_compact', btn); break;
+    case 'toggle-widget': {
+      const i = Number(btn.dataset.idx);
+      const wasVisible = !!S.cfg.home_widgets[i]?.visible;
+      S.homeUndoStack.push(JSON.parse(JSON.stringify(S.cfg.home_widgets)));
+      const applyToggle = () => {
+        S.cfg.home_widgets[i].visible = !wasVisible;
+        saveCfg();
+        const slot = document.getElementById('home-content-slot');
+        if (slot) {
+          slot.innerHTML = renderHomeInner(S);
+          if (!wasVisible) {
+            const added = slot.querySelector(`[data-widget-idx="${i}"]`);
+            if (added) {
+              added.animate(
+                [{ opacity: 0, transform: 'scale(0.92)' }, { opacity: 1, transform: 'scale(1)' }],
+                { duration: 260, easing: EASE_OVERSHOOT }
+              );
+            }
+          }
+        }
+        renderRightDrawer(false);
+      };
+      if (wasVisible) {
+        const cardEl = document.querySelector(`#home-widgets-grid [data-widget-idx="${i}"]`);
+        if (cardEl) animateRemoveCard(cardEl, applyToggle);
+        else applyToggle();
+      } else {
+        applyToggle();
+      }
+      break;
+    }
+    case 'span-widget': {
+      const i = Number(btn.dataset.idx);
+      S.homeUndoStack.push(JSON.parse(JSON.stringify(S.cfg.home_widgets)));
+      S.cfg.home_widgets[i].span = S.cfg.home_widgets[i].span >= 2 ? 1 : 2;
+      saveCfg();
+      const slot = document.getElementById('home-content-slot');
+      if (slot) slot.innerHTML = renderHomeInner(S);
+      renderRightDrawer(false);
+      break;
+    }
+    case 'move-widget': {
+      const i = Number(btn.dataset.idx), d = Number(btn.dataset.dir), j = i + d;
+      if (j >= 0 && j < S.cfg.home_widgets.length) {
+        S.homeUndoStack.push(JSON.parse(JSON.stringify(S.cfg.home_widgets)));
+        [S.cfg.home_widgets[i], S.cfg.home_widgets[j]] = [S.cfg.home_widgets[j], S.cfg.home_widgets[i]];
+        saveCfg();
+        const slot = document.getElementById('home-content-slot');
+        if (slot) slot.innerHTML = renderHomeInner(S);
+        renderRightDrawer(false);
+      }
+      break;
+    }
+    case 'undo-home-widgets':
+      if (S.homeUndoStack.length) {
+        S.cfg.home_widgets = S.homeUndoStack.pop();
+        saveCfg();
+        const slot = document.getElementById('home-content-slot');
+        if (slot) slot.innerHTML = renderHomeInner(S);
+        renderRightDrawer(false);
+      }
+      break;
+    case 'reset-home-widgets':
+      S.cfg.home_widgets.forEach((w) => {
+        w.visible = ['pinned', 'launch', 'account', 'stats', 'worlds', 'news'].includes(w.key);
+        w.span = (w.key === 'pinned' || w.key === 'launch') ? 2 : 1;
+      });
+      S.cfg.home_compact = false;
+      saveCfg();
+      const homeSlot = document.getElementById('home-content-slot');
+      if (homeSlot) playContentCrossfade(homeSlot, renderHomeInner(S), { offsetY: 12, fromScale: 0.97 });
+      renderRightDrawer(false);
+      break;
+
+    // ── Accounts & Login (In-place 200ms SidebarEase accordion!) ───────────
+    case 'toggle-acc-drop': {
+      S.accountDropdownOpen = !S.accountDropdownOpen;
+      const wrap = document.querySelector('#right-drawer-inner .acc-dropdown-wrap');
+      const chev = document.querySelector('#right-drawer-inner .acc-chevron');
+      if (wrap && chev) {
+        wrap.classList.toggle('open', S.accountDropdownOpen);
+        chev.classList.toggle('open', S.accountDropdownOpen);
+      } else {
+        renderRightDrawer(false);
+      }
+      break;
+    }
+    case 'switch-account':
+      S.cfg = await invoke('switch_account', { key: btn.dataset.key });
+      S.accountDropdownOpen = false;
+      toast('success', '已切换账号', S.cfg.username);
+      await refreshLocal();
+      break;
+    case 'delete-account': {
+      ev.stopPropagation();
+      S.cfg = await invoke('delete_account', { key: btn.dataset.key });
+      toast('info', '已移除账号');
+      renderRightDrawer(false);
+      if (S.page === 'home' || S.page === 'settings') renderPage(false);
+      await refreshLocal();
+      break;
+    }
+    case 'open-login':
+      S.accountDropdownOpen = false;
+      document.querySelector('#right-drawer-inner .acc-dropdown-wrap')?.classList.remove('open');
+      document.querySelector('#right-drawer-inner .acc-chevron')?.classList.remove('open');
+      openModal({ type: 'login', kind: btn.dataset.kind, in1: '', in2: '', in3: '', busy: false, err: '', yggStatus: '' });
+      break;
+    case 'open-ms-browser':
+      await invoke('open_microsoft_auth_browser');
+      toast('info', '已打开微软登录页', '请复制跳转后的回调 URL 粘贴回来');
+      break;
+    case 'test-ygg':
+      if (S.modal) {
+        S.modal.yggStatus = '正在测试连接...'; updateModalBody();
+        try { S.modal.yggStatus = await invoke('test_yggdrasil_server', { url: S.modal.in1 }); }
+        catch (e) { S.modal.yggStatus = '失败：' + e; }
+        updateModalBody();
+      }
+      break;
+    case 'submit-login':
+      if (S.modal) {
+        S.modal.busy = true; S.modal.err = ''; updateModalBody();
+        try {
+          if (S.modal.kind === 'microsoft') S.cfg = await invoke('login_microsoft', { rawCodeOrUrl: S.modal.in1 });
+          else if (S.modal.kind === 'yggdrasil') S.cfg = await invoke('login_yggdrasil', { server: S.modal.in1, username: S.modal.in2, password: S.modal.in3 });
+          else S.cfg = await invoke('create_offline_account', { username: S.modal.in1 });
+          closeModal();
+          toast('success', `登录成功：${S.cfg.username}`, S.cfg.account_type_label);
+          await refreshLocal();
+        } catch (e) {
+          S.modal.busy = false; S.modal.err = String(e); updateModalBody();
+        }
+      }
+      break;
+    case 'export-accounts':
+      try { const n = await invoke('export_accounts_dialog'); if (n) toast('success', `已导出 ${n} 个账号`, 'DPAPI 加密备份'); }
+      catch (e) { toast('error', '导出失败', String(e)); }
+      break;
+    case 'import-accounts':
+      try { const [cfg, n] = await invoke('import_accounts_dialog'); if (n) { S.cfg = cfg; toast('success', `已合入 ${n} 个账号`); await refreshLocal(); } }
+      catch (e) { toast('error', '导入失败', String(e)); }
+      break;
+
+    // ── Launch, Ping & Versions ────────────────────────────────────────────
+    case 'launch-selected': launchSelected(); break;
+    case 'launch-id': launchById(id); break;
+    case 'launch-server':
+      if (!S.cfg.server_address?.trim()) toast('warn', '请输入服务器地址');
+      else { const inst = S.selectedInstance(); if (inst) launchById(inst.id, S.cfg.server_address.trim()); }
+      break;
+    case 'ping-server':
+      S.pingingServer = true; renderRightDrawer(false);
+      S.serverStatus = await invoke('ping_server', { address: S.cfg.server_address || '' });
+      S.pingingServer = false; renderRightDrawer(false);
+      break;
+    case 'refresh-local': await refreshLocal(); break;
+    case 'select-inst-back':
+      S.cfg.selected_version = id; await saveCfg(); toast('success', '已切换启动版本', id); await navigate('home'); await refreshLocal(); break;
+    case 'open-inst-settings':
+      S.cfg.selected_version = id; await saveCfg(); await navigate('version-settings'); break;
+    case 'vs-sel-filter': {
+      S.vsSelectorFilter = val;
+      const seg = document.querySelector('[data-seg="vs-filter"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      const listSlot = document.getElementById('vs-selector-list-slot');
+      if (listSlot) playContentCrossfade(listSlot, renderVersionSelectorList(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
+      break;
+    }
+    case 'switch-game-dir': S.cfg.game_path = btn.dataset.path; await saveCfg(); await refreshLocal(); break;
+    case 'add-game-dir': {
+      const p = await invoke('pick_folder_dialog', { description: '选择自定义 Minecraft 目录 (.minecraft)' });
+      if (p) {
+        if (!S.cfg.custom_game_dirs.includes(p)) S.cfg.custom_game_dirs.push(p);
+        S.cfg.game_path = p; await saveCfg(); await refreshLocal();
+      }
+      break;
+    }
+
+    // ── Custom iOS 26 Liquid Glass Dropdown Actions ────────────────────────
+    case 'open-glass-dd':
+      ev.stopPropagation();
+      openGlassDd(btn.closest('.glass-dd'));
+      break;
+    case 'pick-glass-dd': {
+      ev.stopPropagation();
+      const dd = activeGlassDd?.ddEl;
+      const key = dd?.dataset.ddKey;
+      const lbl = btn.dataset.label || btn.textContent.trim();
+      if (dd) {
+        dd.dataset.ddVal = val;
+        const lblEl = dd.querySelector('[data-dd-label]');
+        if (lblEl) lblEl.textContent = lbl;
+      }
+      closeGlassDd();
+      if (key === 'resourceSource') {
+        S.resourceSource = val; S.resourcePage = 0; updateResSourceSub(); searchResources(true);
+      } else if (key === 'resourceSort') {
+        S.resourceSort = val; S.resourcePage = 0;
+        if (val !== 'downloads') S.resourceExpandedAll = true;
+        searchResources(true);
+      } else if (key === 'resourcePageSize') {
+        S.resourcePageSize = Number(val); S.resourcePage = 0; S.resourceExpandedAll = true; searchResources(true);
+      } else if (key === 'labCategory') {
+        S.labCategory = val;
+        const gs = document.getElementById('lab-grid-slot');
+        if (gs) playContentCrossfade(gs, renderLabGridCards(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
+      } else if (key === 'labFavOnly') {
+        S.labFavOnly = val === '1';
+        const gs = document.getElementById('lab-grid-slot');
+        if (gs) playContentCrossfade(gs, renderLabGridCards(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
+      } else if (key === 'wizMc') {
+        const found = S.manifestVersions.find((v) => v.id === val);
+        if (found) {
+          S.wizardMc = found;
+          if (S.wizardLoaderKind !== 'vanilla') fetchWizardLoaders(found.id, S.wizardLoaderKind);
+        }
+      } else if (key === 'wizLoaderVer') {
+        S.wizardLoaderSelected = val;
+      }
+      break;
+    }
+
+    // ── Resources & Detail (In-Place Sidebar Collapse + 2-Axis Diagonal Chip Glide!) ───
+    case 'toggle-res-sidebar': {
+      S.resourceSidebarCollapsed = !S.resourceSidebarCollapsed;
+      const sb = document.getElementById('res-sidebar');
+      const tbtn = document.getElementById('res-sidebar-toggle-btn');
+      if (sb) {
+        sb.classList.toggle('collapsed', S.resourceSidebarCollapsed);
+        if (tbtn) tbtn.innerHTML = icon(S.resourceSidebarCollapsed ? 'chevronRight' : 'chevronLeft', 13);
+        setTimeout(() => syncSegmentedThumbs(true, sb), 215);
+      } else {
+        renderPage(false);
+      }
+      break;
+    }
+    case 'res-kind': {
+      if (S.resourceKind === val) break;
+      S.resourceKind = val;
+      S.resourcePage = 0;
+      S.resourceExpandedAll = false;
+      // Slide BOTH vertical sidebar indicator & horizontal category pill IN-PLACE!
+      document.querySelectorAll('[data-seg="res-side"] .res-nav-btn, [data-seg="res-kind"] .seg-btn').forEach((b) => {
+        b.classList.toggle('active', b.dataset.val === val);
+      });
+      syncSegmentedThumbs(true, document.getElementById('page-host'));
+      const heading = document.getElementById('res-kind-heading');
+      const info = RES_KIND_INFO[val] || RES_KIND_INFO.mod;
+      if (heading) {
+        heading.innerHTML = `<span style="display:flex;color:var(--t1)">${icon(info.ic, 20)}</span><span>${info.title}</span>`;
+        pulseIn(heading, 180);
+      }
+      searchResources(true);
+      break;
+    }
+    case 'res-expand-all':
+      S.resourceExpandedAll = true;
+      S.resourcePage = 0;
+      searchResources(true);
+      break;
+    case 'res-back-featured': {
+      const hadCatSearch = !!S.resourceCatSearch;
+      S.resourceExpandedAll = false;
+      S.resourceQuery = ''; S.resourceCat = ''; S.resourceCatSearch = '';
+      S.resourceEnv = 'all'; S.resourceVer = ''; S.resourceSort = 'downloads'; S.resourcePage = 0;
+      const qInp = document.querySelector('[data-bind="resourceQuery"]');
+      if (qInp) qInp.value = '';
+      const cqInp = document.querySelector('[data-bind="resourceCatSearch"]');
+      if (cqInp) cqInp.value = '';
+      setGlassDdDisplay('res-sort-dd', 'downloads', '下载量');
+      if (hadCatSearch) {
+        renderRightDrawer(false);
+      } else {
+        const rd = document.getElementById('right-drawer-inner');
+        rd?.querySelectorAll('#res-cat-group .filter-chip, #res-ver-group .filter-chip').forEach((b) => b.classList.remove('active'));
+        rd?.querySelectorAll('#res-env-group .filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === 'all'));
+        if (rd) syncSegmentedThumbs(true, rd);
+      }
+      searchResources(true);
+      break;
+    }
+    case 'res-page-prev': if (S.resourcePage > 0) { S.resourcePage--; searchResources(true); } break;
+    case 'res-page-next': S.resourcePage++; searchResources(true); break;
+    case 'toggle-res-grid': {
+      S.resourceGridView = !S.resourceGridView;
+      const vbtn = document.getElementById('res-view-toggle-btn');
+      if (vbtn) vbtn.innerHTML = `${icon(S.resourceGridView ? 'grid' : 'list', 14)} <span>${S.resourceGridView ? '网格' : '列表'}</span>`;
+      const slot = document.getElementById('res-results-slot');
+      if (slot) {
+        playContentCrossfade(slot, renderResourcesResults(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
+        slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st, { maxItems: 6, stepMs: 35, capMs: 180, itemMs: 210, offsetY: -8 }));
+      }
+      break;
+    }
+    case 'toggle-res-cat-collapse': {
+      S.resourceCatCollapsed = !S.resourceCatCollapsed;
+      const acc = document.getElementById('res-cat-acc');
+      const chev = document.getElementById('res-cat-chev');
+      if (acc && chev) {
+        acc.classList.toggle('open', !S.resourceCatCollapsed);
+        chev.classList.toggle('open', !S.resourceCatCollapsed);
+        if (!S.resourceCatCollapsed) setTimeout(() => syncSegmentedThumbs(false, acc), 210);
+      } else {
+        renderRightDrawer(false);
+      }
+      break;
+    }
+    case 'res-cat': {
+      S.resourceCat = S.resourceCat === val ? '' : val;
+      S.resourcePage = 0;
+      const grp = document.getElementById('res-cat-group');
+      if (grp) {
+        grp.querySelectorAll('.filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === S.resourceCat));
+        syncSegmentedThumbs(true, grp.parentElement);
+      }
+      searchResources(true);
+      break;
+    }
+    case 'res-env': {
+      if (S.resourceEnv === val) break;
+      S.resourceEnv = val;
+      S.resourcePage = 0;
+      const grp = document.getElementById('res-env-group');
+      if (grp) {
+        grp.querySelectorAll('.filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, grp.parentElement);
+      }
+      searchResources(true);
+      break;
+    }
+    case 'res-ver': {
+      S.resourceVer = S.resourceVer === val ? '' : val;
+      S.resourcePage = 0;
+      const grp = document.getElementById('res-ver-group');
+      if (grp) {
+        grp.querySelectorAll('.filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === S.resourceVer));
+        syncSegmentedThumbs(true, grp.parentElement);
+      }
+      searchResources(true);
+      break;
+    }
+    case 'clear-res-filters': {
+      const hadCatSearch = !!S.resourceCatSearch;
+      S.resourceQuery = ''; S.resourceCat = ''; S.resourceCatSearch = '';
+      S.resourceEnv = 'all'; S.resourceVer = ''; S.resourceSort = 'downloads';
+      S.resourcePage = 0; S.resourceExpandedAll = false;
+      const qInp = document.querySelector('[data-bind="resourceQuery"]');
+      if (qInp) qInp.value = '';
+      const cqInp = document.querySelector('[data-bind="resourceCatSearch"]');
+      if (cqInp) cqInp.value = '';
+      setGlassDdDisplay('res-sort-dd', 'downloads', '下载量');
+      if (hadCatSearch) {
+        renderRightDrawer(false);
+      } else {
+        const rd = document.getElementById('right-drawer-inner');
+        rd?.querySelectorAll('#res-cat-group .filter-chip, #res-ver-group .filter-chip').forEach((b) => b.classList.remove('active'));
+        rd?.querySelectorAll('#res-env-group .filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === 'all'));
+        if (rd) syncSegmentedThumbs(true, rd);
+      }
+      searchResources(true);
+      break;
+    }
+    case 'search-resources':
+      S.resourcePage = 0;
+      if (S.resourceQuery?.trim()) S.resourceExpandedAll = true;
+      searchResources(true);
+      break;
+    case 'open-res-detail': openResourceDetail(id); break;
+    case 'detail-tab': {
+      if (S.detailTab === val) break;
+      S.detailTab = val;
+      const seg = document.querySelector('[data-seg="detail-tab"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      const slot = document.getElementById('detail-tab-slot');
+      if (slot) {
+        playContentCrossfade(slot, renderResourceDetailTabBody(S), { offsetY: 14, fromScale: 0.985, enterMs: 240, leaveMs: 130, easing: EASE_OUT });
+        const st = slot.querySelector('[data-stagger-host]');
+        if (st) playStagger(st, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 210, offsetY: -8 });
+      }
+      break;
+    }
+    case 'detail-translate':
+      if (S.detailTranslated) {
+        S.detailTranslated = null;
+        const slot = document.getElementById('detail-tab-slot');
+        if (slot) playContentCrossfade(slot, renderResourceDetailTabBody(S), { offsetY: 8, fromScale: 0.99 });
+        btn.innerHTML = `${icon('translate', 14)} 翻译`;
+      } else if (S.detailProject) {
+        S.detailTranslating = true; btn.innerHTML = `${icon('translate', 14)} 翻译中...`;
+        try { S.detailTranslated = await invoke('translate_text', { text: S.detailProject.body || S.detailProject.description }); }
+        catch (e) { toast('error', '翻译失败', String(e)); }
+        S.detailTranslating = false;
+        btn.innerHTML = `${icon('translate', 14)} ${S.detailTranslated ? '看原文' : '翻译'}`;
+        const slot = document.getElementById('detail-tab-slot');
+        if (slot) playContentCrossfade(slot, renderResourceDetailTabBody(S), { offsetY: 8, fromScale: 0.99 });
+      }
+      break;
+    case 'clear-detail-filters': {
+      S.detailVerFilter = ''; S.detailLoaderFilter = ''; S.detailShowAllVers = false;
+      const slot = document.getElementById('detail-tab-slot');
+      if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
+      break;
+    }
+    case 'show-all-detail-vers': {
+      S.detailShowAllVers = true;
+      const slot = document.getElementById('detail-tab-slot');
+      if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
+      break;
+    }
+    case 'open-install-picker': {
+      const ver = S.detailVersions[Number(btn.dataset.verIdx)];
+      if (!ver || !ver.primary_url) return toast('warn', '该版本缺少可下载文件');
+      openModal({
+        type: 'install-picker',
+        title: S.detailProject?.title || ver.name,
+        fileUrl: ver.primary_url,
+        filename: ver.primary_filename || 'mod.jar',
+        kind: S.resourceKind,
+        deps: ver.required_dep_ids || [],
+        instanceId: S.cfg.selected_version || S.instances[0]?.id || '',
+        downloadDeps: true,
+      });
+      break;
+    }
+    case 'picker-sel-inst': if (S.modal) { S.modal.instanceId = id; updateModalBody(); } break;
+    case 'picker-toggle-deps':
+      if (S.modal) {
+        S.modal.downloadDeps = !S.modal.downloadDeps;
+        btn.classList.toggle('on', !!S.modal.downloadDeps);
+      }
+      break;
+    case 'confirm-mod-install': {
+      const m = S.modal; closeModal();
+      if (!m) break;
+      const toInst = btn.dataset.toInst === '1';
+      const dlId = S.nextDlId++;
+      S.downloadTasks.unshift({ id: dlId, title: m.title, subtitle: m.filename, progress: 0.35, statusLabel: '下载中', detail: '正在连接镜像源...', done: false, failed: false });
+      renderTopbar();
+      toast('info', `开始下载 ${m.title}`, m.filename);
+      try {
+        const resPath = await invoke('install_resource_file', {
+          fileUrl: m.fileUrl, filename: m.filename, kind: m.kind,
+          instanceId: m.instanceId, toInstance: toInst, requiredDepIds: m.deps, downloadDeps: m.downloadDeps,
+        });
+        const task = S.downloadTasks.find((t) => t.id === dlId);
+        if (task) { task.done = true; task.progress = 1; task.statusLabel = '已完成'; task.detail = resPath; }
+        toast('success', `已安装 ${m.title}`, resPath);
+        await refreshLocal();
+      } catch (e) {
+        const task = S.downloadTasks.find((t) => t.id === dlId);
+        if (task) { task.done = true; task.failed = true; task.statusLabel = '失败'; task.detail = String(e); }
+        toast('error', '下载失败', String(e));
+      }
+      renderTopbar(); if (S.page === 'downloads') renderPage(false);
+      break;
+    }
+    case 'import-mrpack':
+      toast('info', '请选择 .mrpack 整合包文件');
+      try {
+        const [pack, n] = await invoke('import_mrpack_cmd', { path: null });
+        toast('success', `整合包 ${pack} 导入完成`, `共拉取 ${n} 个文件`);
+        await refreshLocal();
+      } catch (e) { if (!String(e).includes('取消')) toast('error', '导入失败', String(e)); }
+      break;
+
+    // ── Download / Wizard / Loader / Instance Actions ──────────────────────
+    case 'inst-filter': {
+      S.instanceFilter = val;
+      const seg = document.querySelector('[data-seg="inst-filter"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      const listSlot = document.getElementById('download-list-slot');
+      if (listSlot) {
+        playContentCrossfade(listSlot, renderDownloadList(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
+        playStagger(listSlot, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 210, offsetY: -8 });
+      }
+      break;
+    }
+    case 'open-create-wizard':
+      openModal({ type: 'create-wizard', width: '560px' });
+      if (!S.manifestVersions.length) loadManifest();
+      break;
+    case 'wiz-dir-mode':
+      S.wizardDirMode = Number(val);
+      S.cfg.version_isolation = S.wizardDirMode === 1;
+      updateModalBody();
+      break;
+    case 'wiz-mkind': {
+      S.manifestKind = val;
+      const firstMatch = (S.manifestVersions || []).find((v) => {
+        if (val === 'release') return v.kind === 'release';
+        if (val === 'snapshot') return v.kind === 'snapshot';
+        if (val === 'april') return /13w|15w14a|1\.rv|3d|20w14|22w13|23w13|24w14|25w14/i.test(v.id);
+        return v.kind === 'old_beta' || v.kind === 'old_alpha';
+      });
+      if (firstMatch) S.wizardMc = firstMatch;
+      updateModalBody();
+      break;
+    }
+    case 'wiz-refresh-manifest': loadManifest(); break;
+    case 'wiz-loader-kind': {
+      const mcVer = S.wizardMc?.id || S.loaderTargetInstance || '1.21.4';
+      const nextKind = (S.page === 'loader-sel' && S.wizardLoaderKind === val) ? 'vanilla' : val;
+      fetchWizardLoaders(mcVer, nextKind);
+      break;
+    }
+    case 'wiz-loader-ver': {
+      S.wizardLoaderSelected = val;
+      const body = btn.closest('[data-loader-body]');
+      if (body) body.querySelectorAll('.btn-ghost').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+      const badge = document.getElementById('loader-selected-badge');
+      if (badge) { badge.textContent = `${S.wizardLoaderKind.toUpperCase()} ${val}`; pulseIn(badge, 180); }
+      break;
+    }
+    case 'open-loader-sel': {
+      const inst = S.instances.find((i) => i.id === id);
+      S.loaderTargetInstance = id;
+      const mc = inst?.mc_version || id;
+      S.wizardMc = S.manifestVersions.find((v) => v.id === mc) || { id: mc, kind: 'release', url: `https://bmclapi2.bangbang93.com/version/${mc}/json`, release_time: '', sha1: '' };
+      await navigate('loader-sel');
+      fetchWizardLoaders(mc, 'fabric');
+      break;
+    }
+    case 'wiz-install-confirm': {
+      const ddMcVal = document.querySelector('.glass-dd[data-dd-id="wiz-mc-dd"]')?.dataset.ddVal;
+      if (ddMcVal) {
+        const found = S.manifestVersions.find((v) => v.id === ddMcVal);
+        if (found) S.wizardMc = found;
+      }
+      const ddLoaderVal = document.querySelector('.glass-dd[data-dd-id="wiz-loader-dd"]')?.dataset.ddVal;
+      if (ddLoaderVal) S.wizardLoaderSelected = ddLoaderVal;
+      if (!S.wizardMc) return toast('warn', '请先选择 Minecraft 版本');
+      S.installingVanilla = true; closeModal();
+      const dlId = S.nextDlId++;
+      S.downloadTasks.unshift({ id: dlId, title: `安装 ${S.wizardMc.id} (${S.wizardLoaderKind})`, subtitle: S.wizardLoaderSelected || 'Vanilla', progress: 0.3, statusLabel: '安装中', detail: '拉取核心 JSON / JAR / 库与资源索引...', done: false, failed: false });
+      renderTopbar();
+      toast('info', `开始安装 ${S.wizardMc.id}`, S.wizardLoaderKind.toUpperCase());
+      try {
+        const newId = await invoke('install_instance_cmd', { mv: S.wizardMc, kind: S.wizardLoaderKind, loaderVersion: S.wizardLoaderSelected, customName: S.wizardCustomName });
+        const t = S.downloadTasks.find((x) => x.id === dlId);
+        if (t) { t.done = true; t.progress = 1; t.statusLabel = '已完成'; t.detail = `实例 ${newId} 安装成功`; }
+        toast('success', '实例安装完成', newId);
+        await refreshLocal();
+      } catch (e) {
+        const t = S.downloadTasks.find((x) => x.id === dlId);
+        if (t) { t.done = true; t.failed = true; t.statusLabel = '失败'; t.detail = String(e); }
+        toast('error', '安装失败', String(e));
+      } finally {
+        S.installingVanilla = false; renderTopbar(); if (S.page === 'downloads' || S.page === 'loader-sel') renderPage(false);
+      }
+      break;
+    }
+    case 'clear-done-dls': S.downloadTasks = S.downloadTasks.filter((t) => !t.done); renderPage(false); break;
+    case 'clear-all-dls': S.downloadTasks = []; renderTopbar(); renderPage(false); break;
+    case 'retry-failed-dls':
+      toast('info', '没有可重试的失败任务');
+      break;
+    case 'create-shortcut':
+      try { const p = await invoke('create_desktop_shortcut_cmd', { instanceId: id }); toast('success', '已创建桌面快捷方式', p); }
+      catch (e) { toast('error', '创建失败', String(e)); }
+      break;
+    case 'open-clone': openModal({ type: 'clone', srcId: id, newName: `${id}-copy` }); break;
+    case 'confirm-clone':
+      if (S.modal) {
+        try { const nid = await invoke('clone_instance_cmd', { srcId: S.modal.srcId, newId: S.modal.newName }); closeModal(); toast('success', '实例克隆完成', nid); await refreshLocal(); }
+        catch (e) { toast('error', '克隆失败', String(e)); }
+      }
+      break;
+    case 'open-delete': openModal({ type: 'delete', id }); break;
+    case 'confirm-delete':
+      if (S.modal) {
+        try { await invoke('delete_instance_cmd', { instanceId: S.modal.id }); closeModal(); toast('info', '实例已删除'); await refreshLocal(); }
+        catch (e) { toast('error', '删除失败', String(e)); }
+      }
+      break;
+
+    // ── Skin Page (Keep Three.js iframe alive + Overlapped 220ms Crossfade!) ──
+    case 'skin-tab': {
+      if (S.skinTab === val) break;
+      S.skinTab = val;
+      const firstMatch = S.skins.findIndex((s) => s.is_official === (val === 'official'));
+      if (firstMatch >= 0) {
+        S.selectedSkinIdx = firstMatch;
+        S.cfg.skin_slim = !!S.skins[firstMatch].default_slim;
+      }
+      const gallery = document.getElementById('skin-gallery-slot');
+      const seg = document.querySelector('[data-seg="skin-tab"]');
+      if (gallery && seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+        playContentCrossfade(gallery, renderSkinGalleryInner(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 140, easing: EASE_OUT });
+        const activeSk = S.skins[S.selectedSkinIdx];
+        const badge = document.getElementById('skin-active-badge');
+        if (badge && activeSk) { badge.textContent = activeSk.name; pulseIn(badge, 200); }
+        const slimBtn = document.querySelector('[data-act="toggle-skin-slim"]');
+        if (slimBtn) { slimBtn.classList.toggle('active', S.cfg.skin_slim); slimBtn.textContent = S.cfg.skin_slim ? 'Slim 纤细' : 'Classic 经典'; }
+        syncSkin3dIframe();
+      } else {
+        renderPage(false);
+      }
+      break;
+    }
+    case 'select-skin': {
+      const idx = Number(btn.dataset.idx);
+      if (S.skins[idx]) {
+        S.selectedSkinIdx = idx;
+        S.cfg.skin_slim = !!S.skins[idx].default_slim;
+        S.cfg.active_skin_name = S.skins[idx].name;
+        saveCfg();
+        document.querySelectorAll('.skin-card').forEach((c) => c.classList.toggle('selected', Number(c.dataset.idx) === idx));
+        const badge = document.getElementById('skin-active-badge');
+        if (badge) { badge.textContent = S.skins[idx].name; pulseIn(badge, 180); }
+        const slimBtn = document.querySelector('[data-act="toggle-skin-slim"]');
+        if (slimBtn) { slimBtn.classList.toggle('active', S.cfg.skin_slim); slimBtn.textContent = S.cfg.skin_slim ? 'Slim 纤细' : 'Classic 经典'; }
+        syncSkin3dIframe();
+      }
+      break;
+    }
+    case 'skin-yaw': {
+      document.getElementById('skin3d-iframe')?.contentWindow?.skinPreview?.setYaw?.(Number(val));
+      break;
+    }
+    case 'toggle-skin-slim': {
+      S.cfg.skin_slim = !S.cfg.skin_slim;
+      saveCfg();
+      btn.classList.toggle('active', S.cfg.skin_slim);
+      btn.textContent = S.cfg.skin_slim ? 'Slim 纤细' : 'Classic 经典';
+      syncSkin3dIframe();
+      break;
+    }
+    case 'edit-skin-ext': {
+      const sk = S.skins[S.selectedSkinIdx];
+      if (sk?.path) { invoke('edit_skin_external_cmd', { path: sk.path }); toast('info', '已调用系统默认编辑器打开皮肤', sk.name); }
+      else toast('warn', '官方内置皮肤为只读资源', '请导入本地 PNG 皮肤后编辑');
+      break;
+    }
+    case 'import-skin':
+      try { const name = await invoke('import_skin_cmd', { path: null }); toast('success', '皮肤导入成功', name); await refreshLocal(); }
+      catch (e) { if (!String(e).includes('取消')) toast('error', '导入失败', String(e)); }
+      break;
+    case 'sync-skin':
+      toast('info', '正在同步在线皮肤...', S.cfg.username);
+      try {
+        const slim = await invoke('sync_account_skin_cmd');
+        S.cfg.skin_slim = slim;
+        toast('success', '在线皮肤同步完成', slim ? 'Slim 纤细模型' : 'Classic 经典模型');
+        await refreshLocal();
+      } catch (e) { toast('error', '同步失败', String(e)); }
+      break;
+    case 'req-upload-skin': {
+      const sk = S.skins[S.selectedSkinIdx];
+      if (sk) openModal({ type: 'skin-upload', skinName: sk.name });
+      break;
+    }
+    case 'confirm-upload-skin': {
+      const skName = S.modal?.skinName; closeModal(); S.skinUploading = true; renderPage(false);
+      try {
+        const msg = await invoke('upload_skin_to_account_cmd', { skinName: skName, slim: !!S.cfg.skin_slim });
+        toast('success', '皮肤应用成功', msg);
+        await refreshLocal();
+      } catch (e) { toast('error', '上传失败', String(e)); }
+      finally { S.skinUploading = false; if (S.page === 'skin') renderPage(false); }
+      break;
+    }
+    case 'req-del-skin': ev.stopPropagation(); openModal({ type: 'skin-del', path: btn.dataset.path }); break;
+    case 'confirm-del-skin':
+      if (S.modal?.path) {
+        try { await invoke('delete_skin_cmd', { path: S.modal.path }); closeModal(); toast('info', '已移入回收站'); await refreshLocal(); }
+        catch (e) { toast('error', '删除失败', String(e)); }
+      }
+      break;
+
+    // ── Version Settings (Vertical Sliding Indicator + Content Crossfade!) ──
+    case 'vs-tab': {
+      if (S.vsTab === val) break;
+      S.vsTab = val;
+      const nav = document.querySelector('[data-seg="vs-tab"]');
+      if (nav) {
+        nav.querySelectorAll('.vs-tab-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, nav.parentElement);
+      }
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) {
+        playContentCrossfade(slot, renderVsTabBody(S), { offsetY: 14, fromScale: 0.988, enterMs: 240, leaveMs: 130, easing: EASE_OUT });
+        requestAnimationFrame(() => syncSegmentedThumbs(false, slot));
+      }
+      if (val === 'mods') loadVersionSettingsData(true);
+      break;
+    }
+    case 'vs-sub': {
+      if (S.vsContentSub === val) break;
+      S.vsContentSub = val;
+      const seg = document.querySelector('[data-seg="vs-sub"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      loadVersionSettingsData(true);
+      break;
+    }
+    case 'refresh-vs-content': loadVersionSettingsData(true); break;
+    case 'toggle-content': await invoke('toggle_content_file', { path: btn.dataset.path }); loadVersionSettingsData(true); break;
+    case 'del-content': await invoke('delete_content_file', { path: btn.dataset.path }); toast('info', '已移入回收站'); loadVersionSettingsData(true); break;
+    case 'check-mod-updates': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      S.modUpdating = true; renderPage(false);
+      toast('info', '正在通过 Modrinth SHA-1 检查更新...');
+      try {
+        const [chk, upd] = await invoke('check_and_update_mods_cmd', { instanceId: inst.id, mcVersion: inst.mc_version, loader: inst.loader.toLowerCase() });
+        toast('success', 'Mod 检查更新完成', `扫描 ${chk} 个，已更新 ${upd} 个`);
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('error', '更新失败', String(e)); }
+      S.modUpdating = false; loadVersionSettingsData(true); break;
+    }
+    case 'export-mrpack': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      try { const n = await invoke('export_instance_mrpack_cmd', { instanceId: inst.id, mcVersion: inst.mc_version }); if (n) toast('success', '整合包导出成功', `打包 ${n} 个文件`); }
+      catch (e) { toast('error', '导出失败', String(e)); }
+      break;
+    }
+    case 'pick-inst-icon': {
+      const p = await invoke('pick_file_dialog', { title: '选择实例图标', filter: '图片 (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp' });
+      if (p) {
+        S.instProfile = S.instProfile || {};
+        S.instProfile.custom_icon_path = p;
+        S.instIconDataUrl = await invoke('read_wallpaper_data_url', { path: p }).catch(() => null);
+        await syncInstanceProfile();
+        toast('success', '已更新实例自定义图标');
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) slot.innerHTML = renderVsTabBody(S);
+      }
+      break;
+    }
+    case 'reset-inst-icon': {
+      S.instProfile = S.instProfile || {};
+      S.instProfile.custom_icon_path = '';
+      S.instIconDataUrl = null;
+      await syncInstanceProfile();
+      toast('info', '已恢复默认实例图标');
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) slot.innerHTML = renderVsTabBody(S);
+      break;
+    }
+    case 'set-update-channel': {
+      if (S.cfg.update_channel === val && S.instProfile?.update_channel === val) break;
+      S.cfg.update_channel = val;
+      if (S.instProfile) S.instProfile.update_channel = val;
+      const grp = document.querySelector('[data-seg="vs-channel"]');
+      if (grp) {
+        grp.querySelectorAll('.filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, grp.parentElement);
+      }
+      await saveCfg();
+      break;
+    }
+    case 'toggle-vs-custom-java': {
+      S.instProfile = S.instProfile || {};
+      S.instProfile.custom_java = S.instProfile.custom_java === false;
+      btn.classList.toggle('on', S.instProfile.custom_java);
+      const box = btn.querySelector('.ios-check-box');
+      if (box) box.innerHTML = S.instProfile.custom_java ? icon('check', 12) : '';
+      syncInstanceProfile();
+      break;
+    }
+    case 'toggle-vs-custom-mem': {
+      S.instProfile = S.instProfile || {};
+      S.instProfile.custom_memory = S.instProfile.custom_memory === false;
+      btn.classList.toggle('on', S.instProfile.custom_memory);
+      const box = btn.querySelector('.ios-check-box');
+      if (box) box.innerHTML = S.instProfile.custom_memory ? icon('check', 12) : '';
+      syncInstanceProfile();
+      break;
+    }
+    case 'toggle-vs-fullscreen': toggleCfgBool('window_fullscreen', btn); break;
+    case 'toggle-vs-maximize': toggleCfgBool('window_maximize', btn); break;
+    case 'toggle-ignore-java': toggleCfgBool('ignore_java_warning', btn); break;
+    case 'toggle-skip-integrity': toggleCfgBool('skip_integrity_check', btn); break;
+    case 'toggle-disable-mod-upd': toggleCfgBool('disable_mod_update_check', btn); break;
+    case 'select-java': {
+      S.cfg.java_path = btn.dataset.path;
+      await saveCfg();
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) slot.innerHTML = renderVsTabBody(S);
+      break;
+    }
+    case 'auto-match-java': {
+      const req = S.selectedInstance()?.required_java || 21;
+      const found = S.javas.find((j) => j.major === req) || S.javas.find((j) => j.major >= req) || S.javas[0];
+      if (found) {
+        S.cfg.java_path = found.path; await saveCfg();
+        toast('success', `已匹配 Java ${found.major}`, found.path);
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) slot.innerHTML = renderVsTabBody(S);
+      } else toast('warn', `未找到 Java ${req}`, '请使用下方按钮下载 Adoptium JRE');
+      break;
+    }
+    case 'browse-java': {
+      const p = await invoke('pick_file_dialog', { title: '选择 javaw.exe', filter: 'Java (javaw.exe;java.exe)|javaw.exe;java.exe' });
+      if (p) { S.cfg.java_path = p; await saveCfg(); await refreshLocal(); }
+      break;
+    }
+    case 'install-adoptium': {
+      const major = Number(val);
+      S.adoptiumInstalling = major;
+      btn.disabled = true; btn.textContent = `下载 JRE ${major}...`;
+      toast('info', `正在下载 Adoptium Temurin JRE ${major}...`);
+      try {
+        const p = await invoke('install_adoptium_java_cmd', { major });
+        toast('success', `JRE ${major} 安装成功`, p);
+        await refreshLocal();
+      } catch (e) { toast('error', `JRE ${major} 下载失败`, String(e)); }
+      S.adoptiumInstalling = null; renderPage(false); break;
+    }
+    case 'cycle-jvm-preset': {
+      const cur = (S.cfg.extra_jvm_args || '').trim();
+      S.cfg.extra_jvm_args = !cur ? '-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC'
+        : cur.includes('UseG1GC') ? '-XX:+UseZGC -XX:+ZGenerational' : '';
+      await saveCfg();
+      const inp = document.querySelector('[data-bind="extra_jvm_args"]');
+      if (inp) inp.value = S.cfg.extra_jvm_args;
+      toast('info', '已切换 JVM 参数预设');
+      break;
+    }
+    case 'upload-live-mclogs': uploadLiveLogs(); break;
+    case 'upload-file-mclogs':
+      toast('info', '正在上传日志到 mclo.gs...');
+      try { const u = await invoke('upload_file_mclogs', { path: btn.dataset.path }); await navigator.clipboard.writeText(u).catch(() => {}); toast('success', '上传成功（已复制链接）', u); }
+      catch (e) { toast('error', '上传失败', String(e)); }
+      break;
+    case 'copy-live-logs': await navigator.clipboard.writeText(S.launchLogs.join('\n')).catch(() => {}); toast('success', '已复制全部日志'); break;
+    case 'save-live-logs': { const p = await invoke('save_live_logs_dialog'); if (p) toast('success', '日志已保存', p); break; }
+    case 'clear-live-logs': await invoke('clear_live_logs'); S.launchLogs = []; renderPage(false); break;
+    case 'toggle-log-err-only': {
+      S.logErrorOnly = !S.logErrorOnly;
+      btn.classList.toggle('active', S.logErrorOnly);
+      btn.textContent = `仅看错误/警告：${S.logErrorOnly ? '开' : '关'}`;
+      const box = document.getElementById('live-log-box');
+      if (box) box.innerHTML = renderLaunchLogLines(S);
+      break;
+    }
+    case 'open-crash-lab':
+      S.crashInput = S.modal?.tail || ''; closeModal(); S.activeLabTool = 'crash';
+      S.crashReport = await invoke('analyze_crash_cmd', { raw: S.crashInput });
+      await navigate('lab'); break;
+
+    // ── Lab & NCRE 620-Q (Real Enter/Back Transitions + In-Place Star!) ────
+    case 'toggle-lab-fav': {
+      const k = btn.dataset.key;
+      const arr = S.cfg.favorite_lab_tools || [];
+      const idx = arr.indexOf(k);
+      const nowFav = idx < 0;
+      if (nowFav) arr.push(k); else arr.splice(idx, 1);
+      S.cfg.favorite_lab_tools = arr;
+      saveCfg();
+      if (btn.classList.contains('lab-star-btn')) {
+        btn.classList.toggle('fav', nowFav);
+        btn.innerHTML = icon('star', 17, '', nowFav ? 'currentColor' : 'none');
+        if (S.labFavOnly) {
+          const gs = document.getElementById('lab-grid-slot');
+          if (gs) gs.innerHTML = renderLabGridCards(S);
+        }
+      } else {
+        btn.classList.toggle('active', nowFav);
+        btn.innerHTML = `${icon('star', 14, '', nowFav ? 'currentColor' : 'none')} ${nowFav ? '已加入常用收藏' : '收藏到常用'}`;
+      }
+      break;
+    }
+    case 'open-lab-tool': {
+      const entering = !!val;
+      S.activeLabTool = val;
+      if (val === 'quiz') await ensureQuizBankLoaded();
+      if (val === 'seed') S.computedUuid = await invoke('offline_uuid_cmd', { username: S.seedInput || 'Player' });
+      const rootSlot = document.getElementById('lab-root-slot');
+      if (rootSlot) {
+        if (entering) {
+          playContentCrossfade(rootSlot, renderLabToolDetail(S), { offsetY: 24, fromScale: 0.985, enterMs: 260, leaveMs: 120, easing: EASE_SIDEBAR });
+          requestAnimationFrame(() => syncSegmentedThumbs(false, rootSlot));
+        } else {
+          playContentCrossfade(rootSlot, renderLabList(S), { offsetY: -18, fromScale: 0.985, enterMs: 220, leaveMs: 160, easing: EASE_OUT });
+          const st = rootSlot.querySelector('[data-stagger-host]');
+          if (st) playStagger(st, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 210, offsetY: -8 });
+        }
+      } else {
+        renderPage(true);
+      }
+      break;
+    }
+    case 'lab-load-crash-file': {
+      const txt = await invoke('read_text_file_dialog');
+      if (txt) { S.crashInput = txt; S.crashReport = await invoke('analyze_crash_cmd', { raw: txt }); renderPage(false); }
+      break;
+    }
+    case 'lab-sample-crash':
+      S.crashInput = 'java.lang.UnsupportedClassVersionError: class file version 65.0\njava.lang.OutOfMemoryError: Java heap space\nIncompatible mod set! fabric-api missing';
+      S.crashReport = await invoke('analyze_crash_cmd', { raw: S.crashInput }); renderPage(false); break;
+    case 'lab-clear-crash': S.crashInput = ''; S.crashReport = null; renderPage(false); break;
+    case 'lab-jvm-mode': S.labUseAikar = val === 'aikar'; S.labUseZgc = val === 'zgc'; renderPage(false); break;
+    case 'apply-lab-jvm': S.cfg.extra_jvm_args = btn.dataset.text; await saveCfg(); toast('success', '已写入全局 JVM 参数'); break;
+    case 'lab-text-clear': S.textEncIn = ''; S.textEncOut = ''; renderPage(false); break;
+    case 'lab-text-op': {
+      const src = S.textEncIn || '';
+      try {
+        if (val === 'b64e') S.textEncOut = btoa(unescape(encodeURIComponent(src)));
+        else if (val === 'b64d') S.textEncOut = decodeURIComponent(escape(atob(src.trim())));
+        else if (val === 'urle') S.textEncOut = encodeURIComponent(src);
+        else if (val === 'urld') S.textEncOut = decodeURIComponent(src);
+        else if (val === 'jsonp') S.textEncOut = JSON.stringify(JSON.parse(src), null, 2);
+        else if (val === 'jsonm') S.textEncOut = JSON.stringify(JSON.parse(src));
+      } catch (e) { S.textEncOut = '转换失败：' + e.message; }
+      renderPage(false); break;
+    }
+    case 'ai-check-updates':
+      S.aiToolsBusy = true; renderPage(false);
+      S.aiTools = await invoke('probe_ai_tools_cmd', { checkUpdates: true });
+      S.aiToolsBusy = false; toast('success', 'AI CLI 版本检测完成'); renderPage(false); break;
+    case 'ai-launch':
+      try { toast('success', '已启动终端', await invoke('launch_ai_tool_cmd', { key: btn.dataset.key })); }
+      catch (e) { toast('error', '启动失败', String(e)); }
+      break;
+    case 'ai-install':
+      try { toast('info', '已打开安装终端', await invoke('install_ai_tool_cmd', { key: btn.dataset.key })); }
+      catch (e) { toast('error', '安装失败', String(e)); }
+      break;
+    case 'ai-update-all':
+      for (const t of S.aiTools) { if (t.installed && t.latest_version && t.latest_version !== t.local_version) invoke('install_ai_tool_cmd', { key: t.key }).catch(() => {}); }
+      toast('info', '已触发可更新工具升级'); break;
+    case 'ai-create-shortcuts':
+      try { const n = await invoke('create_ai_shortcuts_cmd'); toast('success', `已生成 ${n} 个桌面快捷方式`); }
+      catch (e) { toast('error', '创建失败', String(e)); }
+      break;
+
+    // ── NCRE Quiz Actions ──────────────────────────────────────────────────
+    case 'quiz-mode': S.quizMode = val; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShowRef = false; renderPage(false); break;
+    case 'quiz-cat': S.quizCategory = val; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
+    case 'quiz-toggle-shuffle': S.quizShuffle = !S.quizShuffle; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
+    case 'quiz-toggle-wrong': S.quizWrongOnly = !S.quizWrongOnly; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
+    case 'quiz-toggle-real': S.quizRealOnly = !S.quizRealOnly; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
+    case 'quiz-restart': S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
+    case 'quiz-pick-opt': {
+      if (S.quizSelectedOpt) break;
+      const list = S.filteredQuizChoices();
+      const q = list[S.quizShuffle ? ((S.quizIndex * 37 + 13) % list.length) : (S.quizIndex % list.length)];
+      if (q) {
+        S.quizSelectedOpt = val;
+        const ok = val === (q.answer || '').toUpperCase();
+        S.quizProgress = await invoke('record_quiz_choice_cmd', { questionId: q.id, ok });
+        renderPage(false);
+      }
+      break;
+    }
+    case 'quiz-next':
+      S.quizIndex++; S.quizSelectedOpt = null; S.quizPyResult = null; S.quizShowRef = false;
+      if (S.quizMode === 'code') { const cs = S.filteredQuizCodes(); if (cs.length) S.quizCodeInput = cs[S.quizIndex % cs.length].template || ''; }
+      renderPage(false); break;
+    case 'quiz-prev':
+      S.quizIndex = Math.max(0, S.quizIndex - 1); S.quizSelectedOpt = null; S.quizPyResult = null; S.quizShowRef = false;
+      if (S.quizMode === 'code') { const cs = S.filteredQuizCodes(); if (cs.length) S.quizCodeInput = cs[S.quizIndex % cs.length].template || ''; }
+      renderPage(false); break;
+    case 'quiz-toggle-ref': S.quizShowRef = !S.quizShowRef; renderPage(false); break;
+    case 'quiz-master': S.quizProgress = await invoke('toggle_code_mastered_cmd', { questionId: id }); renderPage(false); break;
+    case 'quiz-run-py': {
+      const cs = S.filteredQuizCodes();
+      const expected = cs.length ? (cs[S.quizIndex % cs.length].expected_output || '') : '';
+      S.quizPyRunning = true; renderPage(false);
+      S.quizPyResult = await invoke('run_python_code_cmd', { code: S.quizCodeInput, stdinText: S.quizStdinInput, expectedOutput: expected });
+      S.quizPyRunning = false;
+      if (S.quizPyResult?.matched_expected === true && cs.length) {
+        const cid = cs[S.quizIndex % cs.length].id;
+        if (!(S.quizProgress?.mastered_code_ids || []).includes(cid)) S.quizProgress = await invoke('toggle_code_mastered_cmd', { questionId: cid });
+      }
+      renderPage(false); break;
+    }
+    case 'quiz-rm-wrong': S.quizProgress = await invoke('remove_wrong_id_cmd', { questionId: id }); renderPage(false); break;
+    case 'quiz-clear-wrong': S.quizProgress = await invoke('clear_wrong_book_cmd'); renderPage(false); break;
+    case 'quiz-reset-all': {
+      const [prog, bak] = await invoke('reset_quiz_progress_cmd');
+      S.quizProgress = prog; toast('warn', '已重置刷题进度', bak ? `已备份至 ${bak}` : ''); renderPage(false); break;
+    }
+    case 'exam-start': startExam(); break;
+    case 'exam-jump': if (S.examPaper) { S.examPaper.current_idx = Number(btn.dataset.idx); renderPage(false); } break;
+    case 'exam-pick': if (S.examPaper && !S.examPaper.submitted) { S.examPaper.choice_answers[Number(btn.dataset.idx)] = val; renderPage(false); } break;
+    case 'exam-rate': if (S.examPaper && !S.examPaper.submitted) { S.examPaper.code_self_rates[Number(btn.dataset.idx)] = Number(val); renderPage(false); } break;
+    case 'exam-submit':
+      if (S.examPaper && !S.examPaper.submitted) {
+        if (examTimer) clearInterval(examTimer);
+        const [paper, prog] = await invoke('submit_exam_paper_cmd', { paper: S.examPaper });
+        S.examPaper = paper; S.quizProgress = prog;
+        toast('success', `模拟考交卷：${(paper.choice_score + paper.code_score).toFixed(1)} / 100 分`);
+        renderPage(false);
+      }
+      break;
+
+    // ── Settings (All Non-Destructive In-Place Spring Controls!) ───────────
+    case 'pick-game-path': {
+      const p = await invoke('pick_folder_dialog', { description: '选择默认 Minecraft 目录 (.minecraft)' });
+      if (p) { S.cfg.game_path = p; await saveCfg(); await refreshLocal(); }
+      break;
+    }
+    case 'toggle-isolation': toggleCfgBool('version_isolation', btn, () => refreshLocal()); break;
+    case 'set-theme': setThemeMode(val); break;
+    case 'set-accent': {
+      S.cfg.accent_color = val; S.cfg.follow_system_accent = false;
+      applyTheme(S.cfg, S.osAccentHex);
+      document.querySelectorAll('.accent-chip').forEach((c) => c.classList.toggle('active', c.dataset.val === val));
+      document.querySelector('[data-act="toggle-sys-accent"]')?.classList.remove('on');
+      saveCfg();
+      break;
+    }
+    case 'apply-custom-accent':
+      if (parseHex(S.cfg.custom_accent_hex)) {
+        S.cfg.accent_color = 'custom'; S.cfg.follow_system_accent = false;
+        applyTheme(S.cfg, S.osAccentHex);
+        document.querySelectorAll('.accent-chip').forEach((c) => c.classList.remove('active'));
+        document.querySelector('[data-act="toggle-sys-accent"]')?.classList.remove('on');
+        saveCfg();
+        toast('success', '已应用自定义强调色', S.cfg.custom_accent_hex);
+      } else toast('error', 'HEX 格式无效', '请输入 6 位色值，如 #10B981');
+      break;
+    case 'toggle-sys-accent': toggleCfgBool('follow_system_accent', btn); break;
+    case 'toggle-specular': toggleCfgBool('enable_specular_highlight', btn); break;
+    case 'pick-bg-image': {
+      const p = await invoke('pick_file_dialog', { title: '选择自定义背景壁纸', filter: '图片 (*.png;*.jpg;*.jpeg;*.webp)|*.png;*.jpg;*.jpeg;*.webp' });
+      if (p) {
+        S.cfg.background_image_path = p; await saveCfg();
+        S.wallpaperDataUrl = await invoke('read_wallpaper_data_url', { path: p });
+        applyWallpaperUrl(S.wallpaperDataUrl);
+        renderPage(false);
+      }
+      break;
+    }
+    case 'clear-bg-image': ev.stopPropagation(); S.cfg.background_image_path = ''; S.wallpaperDataUrl = null; await saveCfg(); applyWallpaperUrl(null); renderPage(false); break;
+    case 'set-dl-src': {
+      S.cfg.download_source = val;
+      const seg = document.querySelector('[data-seg="dl-src"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      saveCfg();
+      break;
+    }
+    case 'toggle-mcim':
+      toggleCfgBool('prefer_mcim_mirror', btn, () => {
+        if (S.page === 'resources') {
+          const mBtn = document.getElementById('res-mirror-btn');
+          if (mBtn) mBtn.innerHTML = `${icon('globe', 14)} ${S.cfg.prefer_mcim_mirror ? 'MCIM 镜像' : '官方源'}`;
+          updateResSourceSub();
+          searchResources(true);
+        }
+      });
+      break;
+    case 'reset-modrinth-url': S.cfg.modrinth_api_url = 'https://api.modrinth.com/v2'; S.cfg.prefer_mcim_mirror = true; await saveCfg(); toast('success', '已恢复默认镜像'); renderPage(false); break;
+    case 'toggle-auto-ram': toggleCfgBool('auto_memory', btn); break;
+    case 'toggle-zgc': toggleCfgBool('use_generational_zgc', btn); break;
+    case 'set-vis': {
+      S.cfg.launcher_visibility = val;
+      const seg = document.querySelector('[data-seg="vis"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      saveCfg();
+      break;
+    }
+    case 'toggle-show-log': toggleCfgBool('show_launch_log_on_start', btn); break;
+    case 'toggle-privacy': toggleCfgBool('privacy_mode', btn); break;
+    case 'set-lang':
+      S.cfg.language = val;
+      await saveCfg();
+      renderAll(false);
+      break;
+    case 'toggle-hidden-page': {
+      const arr = S.cfg.hidden_pages || [];
+      const i = arr.indexOf(val);
+      if (i >= 0) arr.splice(i, 1); else arr.push(val);
+      S.cfg.hidden_pages = arr;
+      btn.classList.toggle('active', !arr.includes(val));
+      await saveCfg();
+      renderNavRail(true);
+      break;
+    }
+    case 'clear-cache':
+      try { const freed = await invoke('clear_disk_cache'); S.cacheBytes = 0; toast('success', '磁盘缓存已清理', `释放 ${(freed / (1024 * 1024)).toFixed(2)} MB`); renderPage(false); }
+      catch (e) { toast('error', '清理失败', String(e)); }
+      break;
+    case 'check-updates':
+      S.updateChecking = true; renderPage(false);
+      try {
+        S.updateResult = await invoke('check_github_update');
+        toast(S.updateResult.is_newer ? 'success' : 'info', S.updateResult.is_newer ? `发现新版本 ${S.updateResult.latest_tag}` : '已是最新版本');
+      } catch (e) { toast('error', '检查更新失败', String(e)); }
+      S.updateChecking = false; renderPage(false); break;
+  }
+});
+
+// Ear handle + 24px collapsed edge hit strip
+document.getElementById('drawer-ear')?.addEventListener('click', toggleRightDrawer);
+document.getElementById('drawer-edge-strip')?.addEventListener('click', () => {
+  if (!S.rightDrawerOpen) toggleRightDrawer();
+});
+
+// Input & Live Slider Bindings
+document.addEventListener('input', async (ev) => {
+  const el = ev.target;
+  // Ctrl+K Palette search updates ONLY the rows slot — ZERO popup re-bounce!
+  if (el.id === 'palette-input') {
+    S.paletteQuery = el.value;
+    S.paletteIdx = 0;
+    updatePaletteListOnly();
+    return;
+  }
+  if (el.dataset.mbind && S.modal) { S.modal[el.dataset.mbind] = el.value; return; }
+  if (el.dataset.examCode !== undefined && S.examPaper) { S.examPaper.code_answers[Number(el.dataset.examCode)] = el.value; return; }
+
+  if (el.dataset.slider) {
+    updateSliderPct(el);
+    const k = el.dataset.slider;
+    const v = Number(el.value);
+    if (k === 'background_opacity_pct') { S.cfg.background_opacity = v / 100; applyTheme(S.cfg, S.osAccentHex); }
+    else if (k === 'glass_transparency_pct') { S.cfg.glass_transparency = v / 100; applyTheme(S.cfg, S.osAccentHex); }
+    else if (k === 'background_blur') { S.cfg.background_blur = v; applyTheme(S.cfg, S.osAccentHex); }
+    else if (k === 'max_ram_mb') {
+      S.cfg.max_ram_mb = v;
+      // Live-sync Version Settings 2-color RAM bar & numeric input box!
+      const numInp = document.getElementById('vs-ram-num-input');
+      if (numInp) numInp.value = String(v);
+      const gbEl = document.getElementById('vs-ram-alloc-gb');
+      if (gbEl) gbEl.textContent = `游戏分配 ${(v / 1024).toFixed(1)} GB`;
+      const barEl = document.getElementById('vs-ram-alloc-bar');
+      if (barEl) {
+        const totalMb = Math.max(4096, S.totalRamMb || 16384);
+        const usedPct = Math.min(82, ((S.usedRamMb || 4096) / totalMb) * 100);
+        barEl.style.width = `${Math.min(100 - usedPct, (v / totalMb) * 100).toFixed(1)}%`;
+      }
+    }
+    else if (k === 'max_download_threads') { S.cfg.max_download_threads = v; }
+    else if (k === 'labRamMb') { S.labRamMb = v; renderPage(false); return; }
+    else if (k === 'gradAngle') { S.gradAngle = v; renderPage(false); return; }
+    const labelSpan = el.parentElement?.querySelector('.mono');
+    if (labelSpan && labelSpan.tagName !== 'INPUT') {
+      labelSpan.textContent = k.endsWith('pct') ? `${v}%` : k === 'background_blur' ? `${v} px` : k === 'max_ram_mb' ? `${v} MB` : `${v} 线程`;
+    }
+    return;
+  }
+
+  if (el.dataset.bind) {
+    const k = el.dataset.bind;
+    const v = el.value;
+    if (k in S.cfg) {
+      S.cfg[k] = ['window_width', 'window_height', 'hook_timeout_secs', 'max_ram_mb'].includes(k) ? (Number(v) || 0) : v;
+      if (k === 'max_ram_mb') {
+        const sl = document.querySelector('[data-slider="max_ram_mb"]');
+        if (sl && Number(v) >= 1024) { sl.value = String(v); updateSliderPct(sl); }
+      }
+    } else if (k === 'colorR' || k === 'colorG' || k === 'colorB') {
+      const rgb = parseHex(S.colorHex) || [16, 185, 129];
+      const n = Math.max(0, Math.min(255, parseInt(v, 10) || 0));
+      if (k === 'colorR') rgb[0] = n; else if (k === 'colorG') rgb[1] = n; else rgb[2] = n;
+      S.colorHex = '#' + rgb.map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
+      renderPage(false);
+    } else {
+      S[k] = v;
+      if (k === 'labSearch') {
+        const gs = document.getElementById('lab-grid-slot');
+        if (gs) gs.innerHTML = renderLabGridCards(S);
+      } else if (k === 'instanceSearch') {
+        const ls = document.getElementById('download-list-slot');
+        if (ls) ls.innerHTML = renderDownloadList(S);
+      } else if (k === 'vsSelectorSearch') {
+        const ls = document.getElementById('vs-selector-list-slot');
+        if (ls) ls.innerHTML = renderVersionSelectorList(S);
+      } else if (k === 'logSearch') {
+        const box = document.getElementById('live-log-box');
+        if (box) box.innerHTML = renderLaunchLogLines(S);
+      } else if (k === 'crashInput') {
+        S.crashReport = await invoke('analyze_crash_cmd', { raw: v });
+        const pos = el.selectionStart; renderPage(false);
+        const ref = document.querySelector('[data-bind="crashInput"]');
+        if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (k === 'seedInput') {
+        S.computedUuid = await invoke('offline_uuid_cmd', { username: v || 'Player' });
+        const pos = el.selectionStart; renderPage(false);
+        const ref = document.querySelector('[data-bind="seedInput"]');
+        if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (['detailVerFilter', 'detailLoaderFilter', 'gradText', 'gradStart', 'gradEnd', 'colorHex'].includes(k)) {
+        const pos = el.selectionStart;
+        if (k === 'detailVerFilter' || k === 'detailLoaderFilter') {
+          const slot = document.getElementById('detail-tab-slot');
+          if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
+        } else {
+          renderPage(false);
+        }
+        const refocus = document.querySelector(`[data-bind="${k}"]`);
+        if (refocus) { refocus.focus(); try { refocus.setSelectionRange(pos, pos); } catch (_) {} }
+      } else if (k === 'resourceCatSearch') {
+        const pos = el.selectionStart;
+        renderRightDrawer(false);
+        const refocus = document.querySelector('[data-bind="resourceCatSearch"]');
+        if (refocus) { refocus.focus(); try { refocus.setSelectionRange(pos, pos); } catch (_) {} }
+      }
+    }
+  }
+});
+
+// Select dropdowns & commit saves
+document.addEventListener('change', (ev) => {
+  const el = ev.target;
+  if (el.dataset.select) {
+    const k = el.dataset.select;
+    if (k === 'resourceSource') { S.resourceSource = el.value; S.resourcePage = 0; searchResources(true); }
+    else if (k === 'resourceSort') { S.resourceSort = el.value; S.resourcePage = 0; searchResources(true); }
+    else if (k === 'resourcePageSize') { S.resourcePageSize = Number(el.value); S.resourcePage = 0; searchResources(true); }
+    else if (k === 'labCategory') {
+      S.labCategory = el.value;
+      const gs = document.getElementById('lab-grid-slot');
+      if (gs) { playContentCrossfade(gs, renderLabGridCards(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 }); }
+    } else if (k === 'labFavOnly') {
+      S.labFavOnly = el.value === '1';
+      const gs = document.getElementById('lab-grid-slot');
+      if (gs) { playContentCrossfade(gs, renderLabGridCards(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 }); }
+    }
+    return;
+  }
+  if (el.id === 'wiz-mc-select') {
+    const found = S.manifestVersions.find((v) => v.id === el.value);
+    if (found) {
+      S.wizardMc = found;
+      if (S.wizardLoaderKind !== 'vanilla') fetchWizardLoaders(found.id, S.wizardLoaderKind);
+    }
+  }
+  if (el.dataset.slider && ['background_opacity_pct', 'glass_transparency_pct', 'background_blur', 'max_ram_mb', 'max_download_threads'].includes(el.dataset.slider)) {
+    saveCfg();
+  }
+  if (el.dataset.bind && (el.dataset.bind in S.cfg)) saveCfg();
+});
+
+// Keyboard Shortcuts (Ctrl+K, Ctrl+B, Ctrl+1..6, Alt+Left/Right, F12, Esc)
+document.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter' && ev.target?.dataset?.enter) {
+    const act = ev.target.dataset.enter;
+    if (act === 'search-resources') {
+      S.resourcePage = 0;
+      if (S.resourceQuery?.trim()) S.resourceExpandedAll = true;
+      searchResources(true);
+    }
+    else if (act === 'ping-server') document.querySelector('[data-act="ping-server"]')?.click();
+    return;
+  }
+  if (S.paletteOpen) {
+    if (ev.key === 'Escape') { closePalette(); return; }
+    const len = Math.min(14, buildPaletteItems().length);
+    if (ev.key === 'ArrowDown' && len) { ev.preventDefault(); S.paletteIdx = (S.paletteIdx + 1) % len; updatePaletteListOnly(); return; }
+    if (ev.key === 'ArrowUp' && len) { ev.preventDefault(); S.paletteIdx = (S.paletteIdx - 1 + len) % len; updatePaletteListOnly(); return; }
+    if (ev.key === 'Enter' && len) { ev.preventDefault(); const it = buildPaletteItems()[S.paletteIdx]; closePalette(); if (it) it.run(); return; }
+  }
+  if (ev.ctrlKey && !ev.altKey) {
+    const k = ev.key.toLowerCase();
+    if (k === 'k') { ev.preventDefault(); S.paletteOpen ? closePalette() : openPalette(); return; }
+    if (k === 'b') { ev.preventDefault(); toggleRightDrawer(); return; }
+    const numMap = { '1': 'home', '2': 'resources', '3': 'download', '4': 'skin', '5': 'lab', '6': 'settings' };
+    if (numMap[k]) { ev.preventDefault(); navigate(numMap[k]); return; }
+  }
+  if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); if (S.navCursor > 0) { S.navCursor--; navigate(S.navHistory[S.navCursor], false); } return; }
+  if (ev.altKey && ev.key === 'ArrowRight') { ev.preventDefault(); if (S.navCursor + 1 < S.navHistory.length) { S.navCursor++; navigate(S.navHistory[S.navCursor], false); } return; }
+  if (ev.key === 'F12') { ev.preventDefault(); navigate('settings'); return; }
+  if (ev.key === 'Escape') {
+    if (activeGlassDd) closeGlassDd();
+    else if (S.modal) closeModal();
+    else if (S.notifOpen) closeNotifs();
+    else if (S.accountDropdownOpen) {
+      S.accountDropdownOpen = false;
+      document.querySelector('#right-drawer-inner .acc-dropdown-wrap')?.classList.remove('open');
+      document.querySelector('#right-drawer-inner .acc-chevron')?.classList.remove('open');
+    }
+  }
+});
+
+// Close glass dropdown if outer container scrolls
+document.addEventListener('scroll', (ev) => {
+  if (activeGlassDd && !ev.target?.closest?.('.glass-dd-menu')) closeGlassDd(true);
+}, true);
+
+// Resync thumbs on window resize
+window.addEventListener('resize', () => {
+  closeGlassDd(true);
+  syncSegmentedThumbs(false);
+  const slider = document.getElementById('nav-slider');
+  const activeBtn = document.querySelector('#nav-items .nav-btn.active');
+  if (slider && activeBtn) animateNavSlider(slider, activeBtn, false);
+});
+
+// ── Live Rust Backend Events (Log Stream, Crash Exit, Smooth Drop Fade) ──────
+async function setupListeners() {
+  await listen('launch-log', ({ payload }) => {
+    S.runningPid = payload.pid;
+    S.launchLogs.push(...(payload.lines || []));
+    if (S.launchLogs.length > 3000) S.launchLogs.splice(0, S.launchLogs.length - 3000);
+    if (S.page === 'logs') {
+      const box = document.getElementById('live-log-box');
+      if (box) { box.innerHTML = renderLaunchLogLines(S); box.scrollTop = box.scrollHeight; }
+    }
+  });
+  await listen('launch-exit', ({ payload }) => {
+    S.runningPid = null;
+    S.cfg.total_play_seconds = (S.cfg.total_play_seconds || 0) + (payload.elapsed_secs || 0);
+    if (payload.exit_code !== 0) {
+      S.statusText = `异常退出 (Code ${payload.exit_code})`;
+      openModal({ type: 'crash', code: payload.exit_code, tail: payload.tail || '' });
+      toast('error', `游戏异常退出 (Code ${payload.exit_code})`, '点击可一键进入实验室离线诊断');
+    } else {
+      S.statusText = '准备就绪';
+      toast('info', '游戏已正常退出', `本次游玩 ${payload.elapsed_secs} 秒`);
+    }
+    renderTopbar();
+    renderRightDrawer(false);
+  });
+  await listen('file-drop-hover', ({ payload }) => {
+    const ov = document.getElementById('drop-overlay');
+    const ic = document.getElementById('drop-icon-slot');
+    const ti = document.getElementById('drop-title');
+    if (ic) ic.innerHTML = icon('upload', 42);
+    if (ti) ti.textContent = `松手即可安装：${payload || '文件'}`;
+    if (ov) ov.classList.add('visible');
+  });
+  await listen('file-drop-leave', () => {
+    document.getElementById('drop-overlay')?.classList.remove('visible');
+  });
+  await listen('file-drop-paths', async ({ payload }) => {
+    document.getElementById('drop-overlay')?.classList.remove('visible');
+    try {
+      const res = await invoke('handle_file_drop_cmd', { paths: payload || [] });
+      toast('success', '拖放安装成功', res.message);
+      await refreshLocal();
+    } catch (e) {
+      toast('error', '拖放安装失败', String(e));
+    }
+  });
+}
+
+// ── Boot Sequence (Harmonic Spring Engine + Real Event-Driven Splash!) ───────
+async function boot() {
+  installSpringCssVars();
+  initLiquidSpecular(() => S.cfg.enable_specular_highlight !== false);
+  initLiquidSmoothScroll();
+
+  setSplash(18, '正在读取配置与 DPAPI 安全凭据...');
+  const bootData = await invoke('get_bootstrap');
+  S.cfg = bootData.cfg;
+  S.totalRamMb = bootData.total_ram_mb;
+  S.usedRamMb = bootData.used_ram_mb;
+  S.osAccentHex = bootData.os_accent_hex;
+  S.allGameDirs = bootData.all_game_dirs || [];
+  S.pythonExe = bootData.python_exe;
+  S.aiTools = bootData.ai_tools || [];
+  S.quizProgress = bootData.quiz_progress;
+  S.runningPid = bootData.running_pid;
+  S.launchLogs = bootData.launch_logs || [];
+  S.labRamMb = Math.max(1024, Math.min(16384, S.cfg.max_ram_mb || 4096));
+  S.seedInput = S.cfg.username || 'Player';
+  S.splashHold = !!bootData.cli?.splash_hold;
+
+  const cli = bootData.cli || {};
+  if (cli.no_splash && !cli.splash_hold) {
+    S.splashDone = true;
+    document.getElementById('splash-overlay')?.classList.add('gone');
+  }
+  if (cli.open_account) S.accountDropdownOpen = true;
+  if (cli.home_edit) S.homeEditMode = true;
+  if (cli.skin_official) S.skinTab = 'official';
+  if (cli.vs_tab) S.vsTab = cli.vs_tab;
+  if (cli.lab_tool) S.activeLabTool = cli.lab_tool;
+  if (cli.quiz_mode) S.quizMode = cli.quiz_mode;
+  if (cli.page && PAGE_META[cli.page]) {
+    S.page = cli.page;
+    S.navHistory = [cli.page];
+  }
+
+  applyTheme(S.cfg, S.osAccentHex);
+  applyWallpaperUrl(null);
+  renderAll(false);
+  if (cli.open_palette) openPalette();
+  await setupListeners();
+
+  if (!S.splashDone && !S.splashHold) setTimeout(finishSplash, 2600);
+
+  setSplash(48, '正在扫描本地实例、Java 与 3D 皮肤...');
+  const pLocal = refreshLocal().then(() => setSplash(78, '本地实例与皮肤已就绪，正在同步官方资讯...'));
+  const pNews = invoke('fetch_minecraft_news').then((items) => {
+    S.news = items || [];
+    if (S.page === 'home' || S.rightDrawerOpen) renderRightDrawer(false);
+  }).catch(() => {});
+  const pRes = searchResources(false).catch(() => {});
+
+  if (S.page === 'lab' && S.activeLabTool === 'quiz') {
+    await ensureQuizBankLoaded();
+    if (S.quizMode === 'exam') S.examPaper = await invoke('generate_exam_paper_cmd');
+    renderPage(false);
+  }
+  if (S.page === 'version-settings') loadVersionSettingsData();
+
+  await Promise.all([pLocal, Promise.race([Promise.all([pNews, pRes]), new Promise((r) => setTimeout(r, cli.open_detail ? 6000 : 1500))])]);
+  if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id);
+  finishSplash();
+
+  if (cli.screenshot_path) {
+    const waitMs = Math.max(450, Number(cli.screenshot_delay_ms) || 1200);
+    setTimeout(async () => {
+      try {
+        await invoke('capture_window_png_cmd', { path: cli.screenshot_path });
+      } catch (_) {
+        appWindow.close();
+      }
+    }, waitMs);
+  }
+}
+
+boot();

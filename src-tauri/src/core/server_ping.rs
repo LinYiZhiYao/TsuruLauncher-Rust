@@ -1,0 +1,209 @@
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+#[allow(dead_code)]
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ServerStatus {
+    pub address: String,
+    pub online: bool,
+    pub latency_ms: u64,
+    pub players_online: i64,
+    pub players_max: i64,
+    pub version_name: String,
+    pub motd: String,
+    pub error: Option<String>,
+}
+
+/// Pure Rust async Minecraft Server List Ping (SLP 1.7+ varint framed TCP protocol).
+pub async fn ping_server(raw_address: &str) -> ServerStatus {
+    let trimmed = raw_address.trim();
+    if trimmed.is_empty() {
+        return ServerStatus {
+            address: String::new(),
+            online: false,
+            latency_ms: 0,
+            players_online: 0,
+            players_max: 0,
+            version_name: String::new(),
+            motd: String::new(),
+            error: Some("请输入服务器地址".into()),
+        };
+    }
+
+    let (host, port) = parse_host_port(trimmed);
+    let addr = format!("{}:{}", host, port);
+
+    match tokio::time::timeout(Duration::from_secs(4), do_slp(&host, port, &addr)).await {
+        Ok(Ok(status)) => status,
+        Ok(Err(e)) => ServerStatus {
+            address: trimmed.to_string(),
+            online: false,
+            latency_ms: 0,
+            players_online: 0,
+            players_max: 0,
+            version_name: String::new(),
+            motd: String::new(),
+            error: Some(e),
+        },
+        Err(_) => ServerStatus {
+            address: trimmed.to_string(),
+            online: false,
+            latency_ms: 0,
+            players_online: 0,
+            players_max: 0,
+            version_name: String::new(),
+            motd: String::new(),
+            error: Some("连接超时 (4s)".into()),
+        },
+    }
+}
+
+async fn do_slp(host: &str, port: u16, addr: &str) -> Result<ServerStatus, String> {
+    let start = Instant::now();
+    let mut stream = TcpStream::connect(addr)
+        .await
+        .map_err(|e| format!("无法连接 {}: {}", addr, e))?;
+
+    // Handshake packet (Packet ID 0x00)
+    let mut payload = Vec::new();
+    write_varint(&mut payload, 0x00);
+    write_varint(&mut payload, 767); // 1.21 protocol
+    write_varint(&mut payload, host.len() as i32);
+    payload.extend_from_slice(host.as_bytes());
+    payload.extend_from_slice(&port.to_be_bytes());
+    write_varint(&mut payload, 1); // next state = status
+
+    let mut frame = Vec::new();
+    write_varint(&mut frame, payload.len() as i32);
+    frame.extend_from_slice(&payload);
+
+    // Status Request packet (length=1, packet_id=0x00)
+    frame.push(0x01);
+    frame.push(0x00);
+
+    stream.write_all(&frame).await.map_err(|e| e.to_string())?;
+
+    let _packet_len = read_varint(&mut stream).await?;
+    let packet_id = read_varint(&mut stream).await?;
+    if packet_id != 0x00 {
+        return Err(format!("意外的数据包 ID: {}", packet_id));
+    }
+    let json_len = read_varint(&mut stream).await?;
+    if json_len <= 0 || json_len > 262_144 {
+        return Err("服务器响应异常".into());
+    }
+    let mut buf = vec![0u8; json_len as usize];
+    stream.read_exact(&mut buf).await.map_err(|e| e.to_string())?;
+    let latency_ms = start.elapsed().as_millis() as u64;
+
+    let v: Value = serde_json::from_slice(&buf).map_err(|e| format!("JSON 解析失败: {}", e))?;
+    let players_online = v.get("players").and_then(|p| p.get("online")).and_then(|x| x.as_i64()).unwrap_or(0);
+    let players_max = v.get("players").and_then(|p| p.get("max")).and_then(|x| x.as_i64()).unwrap_or(0);
+    let version_name = v
+        .get("version")
+        .and_then(|ver| ver.get("name"))
+        .and_then(|x| x.as_str())
+        .unwrap_or("Minecraft")
+        .to_string();
+    let motd = flatten_motd(v.get("description"));
+
+    Ok(ServerStatus {
+        address: addr.to_string(),
+        online: true,
+        latency_ms,
+        players_online,
+        players_max,
+        version_name,
+        motd,
+        error: None,
+    })
+}
+
+fn parse_host_port(raw: &str) -> (String, u16) {
+    if let Some((h, p)) = raw.rsplit_once(':') {
+        if let Ok(port) = p.parse::<u16>() {
+            return (h.to_string(), port);
+        }
+    }
+    (raw.to_string(), 25565)
+}
+
+fn write_varint(buf: &mut Vec<u8>, mut val: i32) {
+    let mut u = val as u32;
+    loop {
+        if (u & !0x7F) == 0 {
+            buf.push(u as u8);
+            return;
+        }
+        buf.push(((u & 0x7F) | 0x80) as u8);
+        u >>= 7;
+        val = u as i32;
+        let _ = val;
+    }
+}
+
+async fn read_varint(stream: &mut TcpStream) -> Result<i32, String> {
+    let mut num_read = 0;
+    let mut result: i32 = 0;
+    loop {
+        let mut b = [0u8; 1];
+        stream.read_exact(&mut b).await.map_err(|e| e.to_string())?;
+        let byte = b[0];
+        result |= ((byte & 0x7F) as i32) << (7 * num_read);
+        num_read += 1;
+        if num_read > 5 {
+            return Err("VarInt 溢出".into());
+        }
+        if (byte & 0x80) == 0 {
+            break;
+        }
+    }
+    Ok(result)
+}
+
+fn flatten_motd(val: Option<&Value>) -> String {
+    let Some(v) = val else { return String::new() };
+    let mut out = String::new();
+    collect_text(v, &mut out);
+    // Strip Minecraft § formatting codes
+    let mut clean = String::with_capacity(out.len());
+    let mut chars = out.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        if c == '\n' || c == '\r' {
+            clean.push(' ');
+        } else {
+            clean.push(c);
+        }
+    }
+    clean.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn collect_text(v: &Value, out: &mut String) {
+    match v {
+        Value::String(s) => out.push_str(s),
+        Value::Object(map) => {
+            if let Some(Value::String(t)) = map.get("text") {
+                out.push_str(t);
+            }
+            if let Some(Value::Array(extra)) = map.get("extra") {
+                for item in extra {
+                    collect_text(item, out);
+                }
+            }
+        }
+        Value::Array(arr) => {
+            for item in arr {
+                collect_text(item, out);
+            }
+        }
+        _ => {}
+    }
+}
