@@ -39,6 +39,7 @@ fn parse_cli() -> CliBootstrap {
             "--skin-official" => cli.skin_official = true,
             "--open-detail" => cli.open_detail = true,
             "--open-palette" => cli.open_palette = true,
+            "--open-wizard" => cli.open_wizard = true,
             "--privacy" => cli.privacy = true,
             "--vs-tab" if i + 1 < args.len() => {
                 cli.vs_tab = Some(args[i + 1].clone());

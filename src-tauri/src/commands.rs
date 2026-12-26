@@ -39,6 +39,7 @@ pub struct CliBootstrap {
     pub quiz_mode: Option<String>,
     pub open_detail: bool,
     pub open_palette: bool,
+    pub open_wizard: bool,
     pub privacy: bool,
     pub screenshot_path: Option<String>,
     pub screenshot_delay_ms: u64,

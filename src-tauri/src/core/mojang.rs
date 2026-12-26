@@ -11,10 +11,10 @@ const MOJANG_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_ma
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestVersion {
     pub id: String,
-    #[serde(rename = "type")]
+    #[serde(alias = "type")]
     pub kind: String,
     pub url: String,
-    #[serde(rename = "releaseTime")]
+    #[serde(alias = "releaseTime", default)]
     pub release_time: String,
     #[serde(default)]
     pub sha1: String,

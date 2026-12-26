@@ -765,13 +765,18 @@ function renderModalBody(m) {
 
   if (m.type === 'create-wizard') {
     const mk = S.manifestKind || 'release';
+    const isApril = (id) => /^(2\.0|15w14a|1\.rv-pre1|3d shareware)/i.test(id)
+      || /potato|infinite|craftmine|shareware|oneblock|23w13a_or_b|20w14|22w13|24w14|25w14/i.test(id);
     const vers = (S.manifestVersions || []).filter((v) => {
-      if (mk === 'release') return v.kind === 'release';
-      if (mk === 'snapshot') return v.kind === 'snapshot';
-      if (mk === 'april') return /13w|15w14a|1\.rv|3d|20w14|22w13|23w13|24w14|25w14/i.test(v.id);
-      return v.kind === 'old_beta' || v.kind === 'old_alpha';
-    }).slice(0, 60);
-    const curMc = S.wizardMc?.id || vers[0]?.id || '';
+      const k = v.kind || v.type || '';
+      if (mk === 'release') return k === 'release';
+      if (mk === 'snapshot') return k === 'snapshot' && !isApril(v.id);
+      if (mk === 'april') return isApril(v.id);
+      return k === 'old_beta' || k === 'old_alpha';
+    }).slice(0, 150);
+    const curObj = vers.find((v) => v.id === S.wizardMc?.id) || vers[0] || null;
+    if (curObj && S.wizardMc?.id !== curObj.id) S.wizardMc = curObj;
+    const curMc = curObj?.id || '';
     const baseDir = S.cfg.game_path || '.minecraft';
     const targetPreview = S.wizardDirMode === 1
       ? `${baseDir}\\versions\\${S.wizardCustomName?.trim() || curMc || '<版本名>'}`
@@ -803,7 +808,7 @@ function renderModalBody(m) {
           ${[[0, '默认目录'], [1, '版本隔离'], [2, '版本共享']].map(([k, l]) =>
             `<button class="seg-btn ${S.wizardDirMode === k ? 'active' : ''}" data-act="wiz-dir-mode" data-val="${k}">${l}</button>`).join('')}
         </div>
-        <div class="truncate" style="margin-top:6px;padding:6px 10px;border-radius:9px;background:var(--surface-pill);font-size:11.5px;color:var(--t3)" title="${esc(targetPreview)}">安装路径：${esc(targetPreview)}</div>
+        <div id="wiz-path-preview" class="truncate" style="margin-top:6px;padding:6px 10px;border-radius:9px;background:var(--surface-pill);font-size:11.5px;color:var(--t3)" title="${esc(targetPreview)}">安装路径：${esc(targetPreview)}</div>
       </div>
 
       <!-- Game Version (4-seg pill + dropdown + source + refresh) -->
@@ -820,14 +825,16 @@ function renderModalBody(m) {
         <div class="row" style="gap:8px">
           ${S.manifestLoading
             ? '<div class="flex-1" style="font-size:12px;color:var(--t3);padding:8px 0">正在从镜像获取 Minecraft 版本列表...</div>'
-            : `<div class="flex-1">${renderGlassDropdown({
-                id: 'wiz-mc-dd',
-                bindKey: 'wizMc',
-                value: curMc,
-                variant: 'tall',
-                width: '100%',
-                options: vers.map((v) => ({ val: v.id, label: `${v.id} (${(v.release_time || '').slice(0, 10)})` })),
-              })}</div>`}
+            : vers.length
+              ? `<div class="flex-1">${renderGlassDropdown({
+                  id: 'wiz-mc-dd',
+                  bindKey: 'wizMc',
+                  value: curMc,
+                  variant: 'tall',
+                  width: '100%',
+                  options: vers.map((v) => ({ val: v.id, label: `${v.id} (${(v.release_time || v.releaseTime || '').slice(0, 10)})` })),
+                })}</div>`
+              : '<div class="flex-1" style="font-size:12px;color:var(--t3);padding:8px 0">暂无可用版本，请点击右侧「刷新」重试</div>'}
           <button class="btn-ghost" style="min-height:40px;padding:0 14px" data-act="wiz-refresh-manifest">${icon('refresh', 13)} 刷新</button>
         </div>
       </div>
@@ -1194,9 +1201,11 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
 
 async function loadManifest() {
   S.manifestLoading = true;
+  if (S.modal?.type === 'create-wizard') updateModalBody();
   try {
     S.manifestVersions = await invoke('fetch_version_manifest');
-    if (!S.wizardMc) S.wizardMc = S.manifestVersions.find((v) => v.kind === 'release') || S.manifestVersions[0] || null;
+    const latestRel = S.manifestVersions.find((v) => (v.kind || v.type) === 'release') || S.manifestVersions[0] || null;
+    if (!S.wizardMc || !S.manifestVersions.some((v) => v.id === S.wizardMc.id)) S.wizardMc = latestRel;
   } catch (e) {
     toast('error', '获取版本清单失败', String(e));
   } finally {
@@ -1648,6 +1657,15 @@ document.addEventListener('click', async (ev) => {
         const found = S.manifestVersions.find((v) => v.id === val);
         if (found) {
           S.wizardMc = found;
+          const prevEl = document.getElementById('wiz-path-preview');
+          if (prevEl) {
+            const baseDir = S.cfg.game_path || '.minecraft';
+            const tp = S.wizardDirMode === 1
+              ? `${baseDir}\\versions\\${S.wizardCustomName?.trim() || found.id}`
+              : baseDir;
+            prevEl.textContent = `安装路径：${tp}`;
+            prevEl.title = tp;
+          }
           if (S.wizardLoaderKind !== 'vanilla') fetchWizardLoaders(found.id, S.wizardLoaderKind);
         }
       } else if (key === 'wizLoaderVer') {
@@ -1918,6 +1936,11 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'open-create-wizard':
+      S.manifestKind = 'release';
+      S.wizardCustomName = '';
+      if (S.manifestVersions.length) {
+        S.wizardMc = S.manifestVersions.find((v) => (v.kind || v.type) === 'release') || S.manifestVersions[0];
+      }
       openModal({ type: 'create-wizard', width: '560px' });
       if (!S.manifestVersions.length) loadManifest();
       break;
@@ -1928,11 +1951,14 @@ document.addEventListener('click', async (ev) => {
       break;
     case 'wiz-mkind': {
       S.manifestKind = val;
+      const isApril = (id) => /^(2\.0|15w14a|1\.rv-pre1|3d shareware)/i.test(id)
+        || /potato|infinite|craftmine|shareware|oneblock|23w13a_or_b|20w14|22w13|24w14|25w14/i.test(id);
       const firstMatch = (S.manifestVersions || []).find((v) => {
-        if (val === 'release') return v.kind === 'release';
-        if (val === 'snapshot') return v.kind === 'snapshot';
-        if (val === 'april') return /13w|15w14a|1\.rv|3d|20w14|22w13|23w13|24w14|25w14/i.test(v.id);
-        return v.kind === 'old_beta' || v.kind === 'old_alpha';
+        const k = v.kind || v.type || '';
+        if (val === 'release') return k === 'release';
+        if (val === 'snapshot') return k === 'snapshot' && !isApril(v.id);
+        if (val === 'april') return isApril(v.id);
+        return k === 'old_beta' || k === 'old_alpha';
       });
       if (firstMatch) S.wizardMc = firstMatch;
       updateModalBody();
@@ -2601,7 +2627,17 @@ document.addEventListener('input', async (ev) => {
       renderPage(false);
     } else {
       S[k] = v;
-      if (k === 'labSearch') {
+      if (k === 'wizardCustomName') {
+        const prevEl = document.getElementById('wiz-path-preview');
+        if (prevEl) {
+          const baseDir = S.cfg.game_path || '.minecraft';
+          const tp = S.wizardDirMode === 1
+            ? `${baseDir}\\versions\\${v.trim() || S.wizardMc?.id || '<版本名>'}`
+            : baseDir;
+          prevEl.textContent = `安装路径：${tp}`;
+          prevEl.title = tp;
+        }
+      } else if (k === 'labSearch') {
         const gs = document.getElementById('lab-grid-slot');
         if (gs) gs.innerHTML = renderLabGridCards(S);
       } else if (k === 'instanceSearch') {
@@ -2820,6 +2856,10 @@ async function boot() {
   applyWallpaperUrl(null);
   renderAll(false);
   if (cli.open_palette) openPalette();
+  if (cli.open_wizard) {
+    openModal({ type: 'create-wizard', width: '560px' });
+    loadManifest();
+  }
   await setupListeners();
 
   if (!S.splashDone && !S.splashHold) setTimeout(finishSplash, 2600);
@@ -2838,6 +2878,7 @@ async function boot() {
     renderPage(false);
   }
   if (S.page === 'version-settings') loadVersionSettingsData();
+  if (!cli.open_wizard && !S.manifestVersions.length) loadManifest().catch(() => {});
 
   await Promise.all([pLocal, Promise.race([Promise.all([pNews, pRes]), new Promise((r) => setTimeout(r, cli.open_detail ? 6000 : 1500))])]);
   if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id);
