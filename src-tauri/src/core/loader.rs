@@ -635,6 +635,8 @@ pub struct UpdateCheckResult {
     pub latest_tag: String,
     pub html_url: String,
     pub exe_download_url: Option<String>,
+    pub sums_download_url: Option<String>,
+    pub asset_size_bytes: u64,
     pub notes: String,
     pub is_newer: bool,
 }
@@ -646,7 +648,7 @@ fn parse_semver_tuple(tag: &str) -> (u32, u32, u32) {
     (parts.next().unwrap_or(0), parts.next().unwrap_or(0), parts.next().unwrap_or(0))
 }
 
-/// Checks GitHub Releases using real semantic version comparison and extracts direct `.exe` asset link!
+/// Checks GitHub Releases using real semantic version comparison and extracts direct `.exe` + `SHA256SUMS.txt` links!
 pub async fn check_github_update(current_tag: &str) -> Result<UpdateCheckResult, String> {
     let client = build_http_client();
     let resp = client
@@ -664,27 +666,43 @@ pub async fn check_github_update(current_tag: &str) -> Result<UpdateCheckResult,
         .and_then(|s| s.as_str())
         .unwrap_or("https://github.com/linyizhiyao/TsuruLauncher-Rust/releases")
         .to_string();
-    let exe_download_url = v
-        .get("assets")
-        .and_then(|a| a.as_array())
-        .and_then(|arr| {
-            arr.iter()
-                .find(|x| {
-                    x.get("name")
-                        .and_then(|n| n.as_str())
-                        .map(|n| n.to_ascii_lowercase().ends_with(".exe"))
-                        .unwrap_or(false)
-                })
-                .and_then(|x| x.get("browser_download_url"))
-                .and_then(|u| u.as_str())
-                .map(|s| s.to_string())
-        });
-    let notes = v.get("body").and_then(|s| s.as_str()).unwrap_or("").chars().take(360).collect();
+    let assets = v.get("assets").and_then(|a| a.as_array());
+    let exe_asset = assets.and_then(|arr| {
+        arr.iter().find(|x| {
+            x.get("name")
+                .and_then(|n| n.as_str())
+                .map(|n| n.to_ascii_lowercase().ends_with(".exe"))
+                .unwrap_or(false)
+        })
+    });
+    let exe_download_url = exe_asset
+        .and_then(|x| x.get("browser_download_url"))
+        .and_then(|u| u.as_str())
+        .map(|s| s.to_string());
+    let asset_size_bytes = exe_asset
+        .and_then(|x| x.get("size"))
+        .and_then(|s| s.as_u64())
+        .unwrap_or(0);
+    let sums_download_url = assets.and_then(|arr| {
+        arr.iter()
+            .find(|x| {
+                x.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| n.to_ascii_uppercase().contains("SHA256SUMS"))
+                    .unwrap_or(false)
+            })
+            .and_then(|x| x.get("browser_download_url"))
+            .and_then(|u| u.as_str())
+            .map(|s| s.to_string())
+    });
+    let notes = v.get("body").and_then(|s| s.as_str()).unwrap_or("").chars().take(600).collect();
     let is_newer = parse_semver_tuple(&tag) > parse_semver_tuple(current_tag);
     Ok(UpdateCheckResult {
         latest_tag: tag,
         html_url: url,
         exe_download_url,
+        sums_download_url,
+        asset_size_bytes,
         notes,
         is_newer,
     })

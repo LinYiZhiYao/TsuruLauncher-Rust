@@ -40,9 +40,14 @@ fn parse_cli() -> CliBootstrap {
             "--open-detail" => cli.open_detail = true,
             "--open-palette" => cli.open_palette = true,
             "--open-wizard" => cli.open_wizard = true,
+            "--open-servers" => cli.open_servers = true,
             "--privacy" => cli.privacy = true,
             "--vs-tab" if i + 1 < args.len() => {
                 cli.vs_tab = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--vs-sub" if i + 1 < args.len() => {
+                cli.vs_sub = Some(args[i + 1].clone());
                 i += 1;
             }
             "--lab-tool" if i + 1 < args.len() => {
@@ -213,6 +218,19 @@ fn main() {
             commands::submit_exam_paper_cmd,
             commands::handle_file_drop_cmd,
             commands::capture_window_png_cmd,
+            commands::audit_instance_mods_cmd,
+            commands::resolve_mod_deps_cmd,
+            commands::list_worlds_rich_cmd,
+            commands::list_world_backups_cmd,
+            commands::backup_world_cmd,
+            commands::restore_world_backup_cmd,
+            commands::list_screenshots_cmd,
+            commands::copy_screenshot_to_clipboard_cmd,
+            commands::read_image_full_data_url_cmd,
+            commands::ping_servers_batch_cmd,
+            commands::import_servers_dat_cmd,
+            commands::inspect_nbt_file_cmd,
+            commands::download_and_apply_update_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");

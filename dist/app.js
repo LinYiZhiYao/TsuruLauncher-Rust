@@ -21,7 +21,7 @@ import {
 } from './pages-extra.js';
 import {
   renderLab, renderLabList, renderLabGridCards, renderLabToolDetail,
-  renderCrashResultsHtml, computeLabJvmArgs, renderSettings,
+  renderCrashResultsHtml, computeLabJvmArgs, renderNbtTreeNode, renderSettings,
 } from './pages-lab-settings.js';
 
 const { invoke } = window.__TAURI__.core;
@@ -107,14 +107,22 @@ const S = {
   vsModSearch: '',
   vsContentCounts: {},
   vsGenericContent: [],
+  vsModAudit: null,
+  vsModAuditing: false,
+  vsRichWorlds: [],
+  vsWorldBackups: [],
+  vsWorldBackingUp: null,
+  vsScreenshots: [],
   vsSelectorSearch: '',
   vsSelectorFilter: 'all',
   modUpdating: false,
   adoptiumInstalling: null,
 
-  // Server Ping
+  // Server Ping & Multi-Server Monitor
   serverStatus: null,
   pingingServer: false,
+  serverBatchMap: {},
+  serverBatchLoading: false,
 
   // Resources & Detail
   resourceSidebarCollapsed: false,
@@ -191,6 +199,9 @@ const S = {
   textEncOut: '',
   aiTools: [],
   aiToolsBusy: false,
+  nbtResult: null,
+  nbtFilter: '',
+  nbtViewMode: 'tree',
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
@@ -213,6 +224,8 @@ const S = {
   modal: null,
   updateChecking: false,
   updateResult: null,
+  updateDownloading: false,
+  updateProgress: null,
   nextToastId: 1,
   splashDone: false,
   splashHold: false,
@@ -653,7 +666,9 @@ function buildPaletteItems() {
     { label: '皮肤选择器（3D Three.js 预览与上传）', tag: '页面', run: () => navigate('skin') },
     { label: '版本设置（6 标签页实例配置）', tag: '页面', run: () => navigate('version-settings') },
     { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
-    { label: '实验室（8 大离线工具 + NCRE 620 题）', tag: '页面', run: () => navigate('lab') },
+    { label: '实验室（9 大离线工具 + NCRE 620 题 + NBT 浏览器）', tag: '页面', run: () => navigate('lab') },
+    { label: '多服监控台（收藏服务器与导入 servers.dat）', tag: '联机', run: () => openServersModal() },
+    { label: 'NBT 结构浏览器（查看 level.dat / servers.dat）', tag: '世界', run: () => { S.activeLabTool = 'nbt'; navigate('lab'); } },
     { label: '设置中心（外观 / Java / 下载 / 账号）', tag: '页面', run: () => navigate('settings') },
     { label: '启动当前选中实例', tag: '操作', run: () => launchSelected() },
     { label: '切换浅色外观', tag: '外观', run: () => setThemeMode('light') },
@@ -929,7 +944,24 @@ function renderModalBody(m) {
             <span class="badge-neutral">${esc(i.loader)} · ${esc(i.mc_version)}</span>
           </button>`).join('') : '<div class="inset-card" style="padding:14px;font-size:12px;color:var(--t3)">暂无可用本地实例，可选择仅下载文件或先在下载页创建实例。</div>'}
         </div>`}
-      ${!isModpack && (m.deps || []).length ? `<div class="row-between"><span style="font-size:12.5px">自动下载 ${m.deps.length} 个必需前置依赖</span><button class="ios-switch ${m.downloadDeps ? 'on' : ''}" data-act="picker-toggle-deps"></button></div>` : ''}
+      ${!isModpack && (m.deps || []).length ? `
+        <div class="col" style="gap:7px">
+          <div class="row-between">
+            <span style="font-size:12.5px;font-weight:700">必需前置依赖 (${m.deps.length})${m.depsLoading ? ' · 解析中...' : ''}</span>
+            <button class="ios-switch ${m.downloadDeps ? 'on' : ''}" data-act="picker-toggle-deps"></button>
+          </div>
+          ${m.downloadDeps && (m.resolvedDeps || []).length ? `<div class="col" style="gap:5px;max-height:140px;overflow-y:auto">
+            ${m.resolvedDeps.map((dep) => {
+              const checked = (m.selectedDepRefs || []).includes(dep.dep_ref);
+              return `<button class="dep-check-row ${checked ? 'checked' : ''}" data-act="picker-toggle-dep-item" data-val="${esc(dep.dep_ref)}">
+                <span class="ios-check-box" style="${checked ? 'background:var(--accent);border-color:var(--accent);color:#fff' : ''}">${checked ? icon('check', 11) : ''}</span>
+                ${dep.icon_url ? `<img src="${esc(dep.icon_url)}" alt="" style="width:20px;height:20px;border-radius:5px;flex-shrink:0" />` : `<span style="color:var(--accent);display:flex">${icon('cube', 15)}</span>`}
+                <span class="flex-1 truncate" style="font-size:12px;font-weight:600;color:var(--t1)">${esc(dep.title)}</span>
+                ${dep.already_installed ? '<span class="badge-neutral">已安装</span>' : '<span class="badge-accent">待安装</span>'}
+              </button>`;
+            }).join('')}
+          </div>` : ''}
+        </div>` : ''}
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="confirm-mod-install" data-to-inst="0">仅下载文件</button>
         <button class="btn-primary" data-act="confirm-mod-install" data-to-inst="1" ${!isModpack && !valid.length ? 'disabled' : ''}>${isModpack ? '导入为新实例' : '安装到所选实例'}</button>
@@ -988,6 +1020,67 @@ function renderModalBody(m) {
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="close-modal">关闭</button>
         <button class="btn-primary" data-act="open-crash-lab">前往实验室离线诊断</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'servers') {
+    const favs = S.cfg.favorite_servers || [];
+    return `<div class="col" style="gap:13px">
+      <div class="row-between">
+        <div class="row" style="gap:9px"><div class="news-icon">${icon('server', 17)}</div><div><b style="font-size:16.5px">多服务器监控台</b><div style="font-size:11.5px;color:var(--t3)">并发探测 MOTD / 延迟 / 图标，一键直连进服</div></div></div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div class="row" style="gap:7px;flex-wrap:wrap">
+        <input class="glass-input" style="width:140px;font-size:12.5px" placeholder="服务器名称" value="${esc(m.newSrvName || '')}" data-mbind="newSrvName" />
+        <input class="glass-input flex-1 mono" style="min-width:170px;font-size:12.5px" placeholder="地址，如 mc.hypixel.net" value="${esc(m.newSrvAddr || '')}" data-mbind="newSrvAddr" />
+        <button class="btn-primary btn-sm" style="min-height:36px;padding:0 14px;border-radius:11px" data-act="srv-add-fav">${icon('plus', 13)} 添加</button>
+      </div>
+      <div class="row-between" style="flex-wrap:wrap;gap:6px">
+        <span style="font-size:12px;color:var(--t3)">已收藏 ${favs.length} 个服务器</span>
+        <div class="row" style="gap:6px">
+          <button class="btn-ghost btn-sm" data-act="srv-import-dat">${icon('download', 12)} 导入游戏 servers.dat</button>
+          <button class="btn-ghost btn-sm" data-act="srv-ping-all" ${S.serverBatchLoading ? 'disabled' : ''}>${icon('refresh', 12)} ${S.serverBatchLoading ? '并发探测中...' : '一键全部探测'}</button>
+        </div>
+      </div>
+      <div class="col" style="gap:7px;max-height:320px;overflow-y:auto">
+        ${favs.length ? favs.map((fs, idx) => {
+          const st = S.serverBatchMap[fs.address.toLowerCase()];
+          const pingCls = !st ? '' : (!st.online ? 'bad' : (st.latency_ms <= 80 ? 'good' : 'mid'));
+          const pingTxt = !st ? '未探测' : (st.online ? `${st.latency_ms} ms` : '离线');
+          return `<div class="server-fav-row">
+            <div class="server-icon-box">${st?.favicon_data_url ? `<img src="${st.favicon_data_url}" alt="" />` : icon('server', 18)}</div>
+            <div class="flex-1 truncate">
+              <div class="row" style="gap:6px">
+                <b class="truncate" style="font-size:13.5px">${esc(fs.name)}</b>
+                ${st ? `<span class="ping-pill ${pingCls}">${esc(pingTxt)}</span>` : ''}
+                ${st?.online ? `<span class="badge-neutral">${st.players_online}/${st.players_max}</span>` : ''}
+              </div>
+              <div class="truncate" style="font-size:11px;color:var(--t3);margin-top:2px">${esc(fs.address)}${st?.online && st.motd ? ` · ${st.motd}` : (st?.error ? ` · ${st.error}` : '')}</div>
+            </div>
+            <button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;font-size:11.5px" data-act="srv-launch-one" data-val="${esc(fs.address)}">${icon('play', 11)} 直连</button>
+            <button class="chrome-btn" style="width:26px;height:26px;color:var(--danger)" data-act="srv-rm-fav" data-idx="${idx}" title="移除">${icon('trash', 12)}</button>
+          </div>`;
+        }).join('') : `<div class="inset-card col" style="padding:28px;align-items:center;text-align:center;gap:6px;color:var(--t3)">
+          <div style="font-size:13.5px;font-weight:700;color:var(--t1)">还没有收藏服务器</div>
+          <div style="font-size:12px">在上方添加常用服，或点「导入游戏 servers.dat」自动同步游戏内多人列表。</div>
+        </div>`}
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'screenshot-preview') {
+    return `<div class="col" style="gap:12px">
+      <div class="row-between">
+        <div class="truncate"><b style="font-size:15.5px">${esc(m.name || '游戏截图')}</b><div style="font-size:11.5px;color:var(--t3)">${esc(m.meta || '')}</div></div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div style="border-radius:14px;overflow:hidden;background:rgba(8,12,20,0.65);border:1px solid var(--glass-border);display:flex;align-items:center;justify-content:center;max-height:62vh">
+        ${m.fullUrl ? `<img src="${m.fullUrl}" alt="${esc(m.name || '')}" style="max-width:100%;max-height:62vh;object-fit:contain;display:block" />` : '<div style="padding:48px;color:var(--t3)">正在加载原图...</div>'}
+      </div>
+      <div class="row" style="justify-content:flex-end">
+        <button class="btn-ghost" data-act="open-path" data-path="${esc(m.path)}">${icon('external', 13)} 系统打开</button>
+        <button class="btn-primary" data-act="copy-screenshot" data-path="${esc(m.path)}">${icon('copy', 13)} 复制图片到剪贴板</button>
       </div>
     </div>`;
   }
@@ -1231,8 +1324,22 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
       S.instIconDataUrl = null;
     }
     const scan = await invoke('scan_instance_content', { instanceId: inst.id, subTab: S.vsContentSub });
-    if (S.vsContentSub === 'mods') S.mods = scan.mods || [];
-    else S.vsGenericContent = scan.generic || [];
+    if (S.vsContentSub === 'mods') {
+      S.mods = scan.mods || [];
+    } else if (S.vsContentSub === 'worlds') {
+      S.vsGenericContent = scan.generic || [];
+      const [rw, bk] = await Promise.all([
+        invoke('list_worlds_rich_cmd', { instanceId: inst.id }).catch(() => []),
+        invoke('list_world_backups_cmd', { instanceId: inst.id }).catch(() => []),
+      ]);
+      S.vsRichWorlds = rw || [];
+      S.vsWorldBackups = bk || [];
+    } else if (S.vsContentSub === 'screenshots') {
+      S.vsGenericContent = scan.generic || [];
+      S.vsScreenshots = await invoke('list_screenshots_cmd', { instanceId: inst.id }).catch(() => []);
+    } else {
+      S.vsGenericContent = scan.generic || [];
+    }
 
     // Probe counts for all 6 content tabs in parallel (matching r4b-light-vs-mods.png!)
     const subKeys = ['resourcepacks', 'shaderpacks', 'worlds', 'screenshots', 'logs'];
@@ -1675,6 +1782,92 @@ document.addEventListener('click', async (ev) => {
         if (slot) slot.innerHTML = renderHomeInner(S);
       }
       break;
+    case 'toggle-fav-server': {
+      const addr = (S.cfg.server_address || '').trim();
+      if (!addr) return toast('warn', '请先输入服务器地址');
+      const favs = S.cfg.favorite_servers || [];
+      const idx = favs.findIndex((s) => s.address.toLowerCase() === addr.toLowerCase());
+      if (idx >= 0) {
+        favs.splice(idx, 1);
+        toast('info', '已取消收藏服务器', addr);
+      } else {
+        favs.unshift({ name: S.serverStatus?.online && S.serverStatus.version_name ? addr.split(':')[0] : addr, address: addr });
+        toast('success', '已收藏服务器', addr);
+      }
+      S.cfg.favorite_servers = favs;
+      await saveCfg();
+      renderRightDrawer(false);
+      break;
+    }
+    case 'pick-fav-server': {
+      S.cfg.server_address = val;
+      await saveCfg();
+      S.pingingServer = true; renderRightDrawer(false);
+      S.serverStatus = await invoke('ping_server', { address: val });
+      S.pingingServer = false; renderRightDrawer(false);
+      break;
+    }
+    case 'open-servers-modal': openServersModal(); break;
+    case 'srv-add-fav': {
+      const addr = (S.modal?.newSrvAddr || '').trim();
+      const name = (S.modal?.newSrvName || '').trim() || addr;
+      if (!addr) return toast('warn', '请输入服务器地址');
+      const favs = S.cfg.favorite_servers || [];
+      if (!favs.some((s) => s.address.toLowerCase() === addr.toLowerCase())) {
+        favs.unshift({ name, address: addr });
+        S.cfg.favorite_servers = favs;
+        await saveCfg();
+      }
+      if (S.modal) { S.modal.newSrvName = ''; S.modal.newSrvAddr = ''; updateModalBody(); }
+      renderRightDrawer(false);
+      pingAllFavoriteServers();
+      break;
+    }
+    case 'srv-rm-fav': {
+      const idx = Number(btn.dataset.idx);
+      const favs = S.cfg.favorite_servers || [];
+      if (idx >= 0 && idx < favs.length) {
+        favs.splice(idx, 1);
+        S.cfg.favorite_servers = favs;
+        await saveCfg();
+        updateModalBody();
+        renderRightDrawer(false);
+      }
+      break;
+    }
+    case 'srv-ping-all': pingAllFavoriteServers(); break;
+    case 'srv-import-dat': {
+      const inst = S.selectedInstance();
+      try {
+        const list = await invoke('import_servers_dat_cmd', { instanceId: inst ? inst.id : '' });
+        if (!list.length) return toast('info', 'servers.dat 里暂无服务器记录');
+        const favs = S.cfg.favorite_servers || [];
+        let added = 0;
+        for (const srv of list) {
+          if (!favs.some((x) => x.address.toLowerCase() === srv.address.toLowerCase())) {
+            favs.push(srv);
+            added++;
+          }
+        }
+        S.cfg.favorite_servers = favs;
+        await saveCfg();
+        toast('success', `已从 servers.dat 导入 ${added} 个新服务器`, `当前共 ${favs.length} 个收藏`);
+        updateModalBody();
+        renderRightDrawer(false);
+        pingAllFavoriteServers();
+      } catch (e) { toast('warn', '读取 servers.dat 失败', String(e)); }
+      break;
+    }
+    case 'srv-launch-one': {
+      const addr = val;
+      closeModal();
+      S.cfg.server_address = addr;
+      await saveCfg();
+      const inst = S.selectedInstance();
+      if (inst) launchById(inst.id, addr);
+      else toast('warn', '请先选择或安装一个游戏实例');
+      break;
+    }
     case 'refresh-local': await refreshLocal(); break;
     case 'select-inst-back':
       S.cfg.selected_version = id; await saveCfg(); toast('success', '已切换启动版本', id); await navigate('home'); await refreshLocal(); break;
@@ -1952,32 +2145,53 @@ document.addEventListener('click', async (ev) => {
       const ver = S.detailVersions[Number(btn.dataset.verIdx)];
       const dlUrl = ver?.primary_file_url || ver?.primary_url || '';
       if (!ver || !dlUrl) return toast('warn', '该版本缺少可下载文件');
+      const deps = ver.required_dep_ids || [];
+      const instId = S.cfg.selected_version || S.instances.find((i) => !i.is_broken)?.id || '';
       openModal({
         type: 'install-picker',
         title: S.detailProject?.title || ver.name,
         fileUrl: dlUrl,
         filename: ver.primary_filename || 'mod.jar',
         kind: S.resourceKind,
-        deps: ver.required_dep_ids || [],
-        instanceId: S.cfg.selected_version || S.instances.find((i) => !i.is_broken)?.id || '',
+        deps,
+        resolvedDeps: [],
+        selectedDepRefs: [...deps],
+        depsLoading: deps.length > 0 && S.resourceKind !== 'modpack',
+        instanceId: instId,
         downloadDeps: true,
       });
+      if (deps.length > 0 && S.resourceKind !== 'modpack') resolvePickerDeps(S.modal);
       break;
     }
-    case 'picker-sel-inst': if (S.modal) { S.modal.instanceId = id; updateModalBody(); } break;
+    case 'picker-sel-inst':
+      if (S.modal) {
+        S.modal.instanceId = id;
+        updateModalBody();
+        if ((S.modal.deps || []).length > 0 && S.modal.kind !== 'modpack') resolvePickerDeps(S.modal);
+      }
+      break;
     case 'picker-toggle-deps':
       if (S.modal) {
         S.modal.downloadDeps = !S.modal.downloadDeps;
-        btn.classList.toggle('on', !!S.modal.downloadDeps);
+        updateModalBody();
+      }
+      break;
+    case 'picker-toggle-dep-item':
+      if (S.modal) {
+        const set = new Set(S.modal.selectedDepRefs || []);
+        if (set.has(val)) set.delete(val); else set.add(val);
+        S.modal.selectedDepRefs = Array.from(set);
+        updateModalBody();
       }
       break;
     case 'confirm-mod-install': {
       const m = S.modal; closeModal();
       if (!m) break;
       const toInst = btn.dataset.toInst === '1';
+      const chosenDeps = (m.resolvedDeps && m.resolvedDeps.length) ? (m.selectedDepRefs || []) : (m.deps || []);
       await runModDownloadTask({
         title: m.title, filename: m.filename, fileUrl: m.fileUrl, kind: m.kind,
-        instanceId: m.instanceId, toInstance: toInst, requiredDepIds: m.deps, downloadDeps: m.downloadDeps,
+        instanceId: m.instanceId, toInstance: toInst, requiredDepIds: chosenDeps, downloadDeps: m.downloadDeps && chosenDeps.length > 0,
       });
       break;
     }
@@ -2250,6 +2464,131 @@ document.addEventListener('click', async (ev) => {
       if (S.page === 'version-settings') loadVersionSettingsData(true);
       else await refreshLocal();
       break;
+    case 'audit-mods': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      S.vsModAuditing = true;
+      const slot0 = document.getElementById('vs-content-slot');
+      if (slot0) slot0.innerHTML = renderVsTabBody(S);
+      try {
+        S.vsModAudit = await invoke('audit_instance_mods_cmd', { instanceId: inst.id, loader: inst.loader || 'Vanilla' });
+        const errN = S.vsModAudit.error_count || 0;
+        const warnN = S.vsModAudit.warn_count || 0;
+        toast(errN > 0 ? 'warn' : 'success', errN + warnN === 0 ? '模组体检全部通过' : `发现 ${errN} 项冲突 / ${warnN} 项前置提示`);
+      } catch (e) { toast('error', '模组体检失败', String(e)); }
+      S.vsModAuditing = false;
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) { slot.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot)); }
+      break;
+    }
+    case 'dismiss-mod-audit': {
+      S.vsModAudit = null;
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) { slot.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot)); }
+      break;
+    }
+    case 'audit-disable-mod': {
+      const inst = S.selectedInstance();
+      await invoke('toggle_content_file', { path: btn.dataset.path });
+      toast('info', '已禁用冲突/重复模组');
+      if (inst) S.vsModAudit = await invoke('audit_instance_mods_cmd', { instanceId: inst.id, loader: inst.loader || 'Vanilla' }).catch(() => null);
+      await loadVersionSettingsData(true);
+      break;
+    }
+    case 'audit-search-dep': {
+      S.resourceKind = 'mod';
+      S.resourceQuery = val || '';
+      S.resourcePage = 0;
+      await navigate('resources');
+      searchResources(true);
+      break;
+    }
+    case 'backup-world': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      S.vsWorldBackingUp = val;
+      const slot0 = document.getElementById('vs-content-slot');
+      if (slot0) slot0.innerHTML = renderVsTabBody(S);
+      try {
+        const bk = await invoke('backup_world_cmd', { instanceId: inst.id, folderName: val });
+        toast('success', `存档「${val}」备份完成`, `${bk.file_name} (${bk.size_kb} KB)`);
+      } catch (e) { toast('error', '存档备份失败', String(e)); }
+      S.vsWorldBackingUp = null;
+      await loadVersionSettingsData(true);
+      break;
+    }
+    case 'restore-world-backup': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      try {
+        const msg = await invoke('restore_world_backup_cmd', { instanceId: inst.id, backupPath: btn.dataset.path, worldName: val });
+        toast('success', '存档还原成功', msg);
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('error', '还原失败', String(e)); }
+      break;
+    }
+    case 'del-world-backup': {
+      try {
+        await invoke('delete_content_file', { path: btn.dataset.path });
+        toast('info', '已将备份文件移入回收站');
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('error', '删除失败', String(e)); }
+      break;
+    }
+    case 'inspect-world-nbt': {
+      const datPath = `${btn.dataset.path}\\level.dat`;
+      S.activeLabTool = 'nbt';
+      S.nbtFilter = '';
+      await navigate('lab');
+      try {
+        S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: datPath });
+        renderPage(false);
+        toast('success', '已解析世界 level.dat', `${S.nbtResult.total_nodes} 个 NBT 节点`);
+      } catch (e) { toast('error', '解析 level.dat 失败', String(e)); }
+      break;
+    }
+    case 'preview-screenshot': {
+      const p = btn.dataset.path;
+      openModal({ type: 'screenshot-preview', width: '780px', path: p, name: btn.dataset.name, meta: btn.dataset.meta, fullUrl: null });
+      invoke('read_image_full_data_url_cmd', { path: p }).then((url) => {
+        if (S.modal?.type === 'screenshot-preview' && S.modal.path === p) {
+          S.modal.fullUrl = url;
+          updateModalBody();
+        }
+      }).catch(() => {});
+      break;
+    }
+    case 'copy-screenshot': {
+      try {
+        await invoke('copy_screenshot_to_clipboard_cmd', { path: btn.dataset.path });
+        toast('success', '截图已复制到剪贴板', '可直接 Ctrl+V 粘贴到聊天窗口');
+      } catch (e) { toast('error', '复制图片失败', String(e)); }
+      break;
+    }
+    case 'pick-nbt-file': {
+      const p = await invoke('pick_file_dialog', { title: '选择 Minecraft NBT 文件', filter: 'NBT/DAT 文件 (*.dat;*.nbt;*.dat_old)|*.dat;*.nbt;*.dat_old|所有文件 (*.*)|*.*' });
+      if (p) {
+        try {
+          S.nbtFilter = '';
+          S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: p });
+          renderPage(false);
+          toast('success', 'NBT 解析完成', `${S.nbtResult.file_name} · ${S.nbtResult.total_nodes} 节点`);
+        } catch (e) { toast('error', 'NBT 解析失败', String(e)); }
+      }
+      break;
+    }
+    case 'load-nbt-servers': {
+      const datPath = `${S.cfg.game_path}\\servers.dat`;
+      try {
+        S.nbtFilter = '';
+        S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: datPath });
+        renderPage(false);
+        toast('success', '已解析 servers.dat', `${S.nbtResult.total_nodes} 节点`);
+      } catch (e) { toast('warn', '读取 servers.dat 失败', String(e)); }
+      break;
+    }
+    case 'set-nbt-view': {
+      S.nbtViewMode = val;
+      renderPage(false);
+      break;
+    }
     case 'check-mod-updates': {
       const inst = S.selectedInstance(); if (!inst) break;
       S.modUpdating = true; renderPage(false);
@@ -2442,6 +2781,9 @@ document.addEventListener('click', async (ev) => {
       S.activeLabTool = val;
       if (val === 'quiz') await ensureQuizBankLoaded();
       if (val === 'seed') S.computedUuid = await invoke('offline_uuid_cmd', { username: S.seedInput || 'Player' });
+      if (val === 'nbt' && !S.nbtResult && S.worlds?.length) {
+        S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: `${S.worlds[0].path}\\level.dat` }).catch(() => null);
+      }
       const rootSlot = document.getElementById('lab-root-slot');
       if (rootSlot) {
         if (entering) {
@@ -2689,6 +3031,28 @@ document.addEventListener('click', async (ev) => {
         toast(S.updateResult.is_newer ? 'success' : 'info', S.updateResult.is_newer ? `发现新版本 ${S.updateResult.latest_tag}` : '已是最新版本');
       } catch (e) { toast('error', '检查更新失败', String(e)); }
       S.updateChecking = false; renderPage(false); break;
+    case 'apply-app-update': {
+      const u = S.updateResult;
+      if (!u?.exe_download_url) return toast('warn', '未找到新版安装包直链');
+      S.updateDownloading = true;
+      S.updateProgress = { stage: '正在准备下载...', percent: 2, downloaded_mb: 0, total_mb: 0 };
+      renderPage(false);
+      try {
+        const msg = await invoke('download_and_apply_update_cmd', {
+          setupUrl: u.exe_download_url,
+          sumsUrl: u.sums_download_url || null,
+          versionTag: u.latest_tag || '',
+          silent: false,
+        });
+        toast('success', '更新校验通过，已启动安装向导', msg);
+      } catch (e) {
+        toast('error', '安全热更失败', String(e));
+      } finally {
+        S.updateDownloading = false;
+        renderPage(false);
+      }
+      break;
+    }
   }
 });
 
@@ -2697,6 +3061,43 @@ document.getElementById('drawer-ear')?.addEventListener('click', toggleRightDraw
 document.getElementById('drawer-edge-strip')?.addEventListener('click', () => {
   if (!S.rightDrawerOpen) toggleRightDrawer();
 });
+
+async function resolvePickerDeps(modal) {
+  if (!modal || modal.type !== 'install-picker') return;
+  const targetInst = modal.instanceId || '';
+  modal.depsLoading = true;
+  updateModalBody();
+  try {
+    const resolved = await invoke('resolve_mod_deps_cmd', { depRefs: modal.deps || [], instanceId: targetInst });
+    if (S.modal !== modal) return;
+    modal.resolvedDeps = resolved || [];
+    modal.selectedDepRefs = modal.resolvedDeps.filter((d) => !d.already_installed).map((d) => d.dep_ref);
+  } catch (_) {}
+  if (S.modal === modal) {
+    modal.depsLoading = false;
+    updateModalBody();
+  }
+}
+
+function openServersModal() {
+  openModal({ type: 'servers', width: '580px', newSrvName: '', newSrvAddr: '' });
+  if ((S.cfg.favorite_servers || []).length) pingAllFavoriteServers();
+}
+
+async function pingAllFavoriteServers() {
+  const favs = S.cfg.favorite_servers || [];
+  if (!favs.length) return;
+  S.serverBatchLoading = true;
+  if (S.modal?.type === 'servers') updateModalBody();
+  try {
+    const res = await invoke('ping_servers_batch_cmd', { addresses: favs.map((f) => f.address) });
+    for (const st of res || []) {
+      S.serverBatchMap[(st.address || '').toLowerCase()] = st;
+    }
+  } catch (_) {}
+  S.serverBatchLoading = false;
+  if (S.modal?.type === 'servers') updateModalBody();
+}
 
 // Helper: Reusable Mod & Instance Download Tasks (supports Retry!)
 async function runModDownloadTask(payload) {
@@ -2905,11 +3306,19 @@ document.addEventListener('input', async (ev) => {
         const prevEl = document.getElementById('wiz-path-preview');
         if (prevEl) {
           const baseDir = S.cfg.game_path || '.minecraft';
-          const tp = S.wizardDirMode === 1
-            ? `${baseDir}\\versions\\${v.trim() || S.wizardMc?.id || '<版本名>'}`
-            : baseDir;
+          const tp = maskPath(
+            S.wizardDirMode === 1
+              ? `${baseDir}\\versions\\${v.trim() || S.wizardMc?.id || '<版本名>'}`
+              : baseDir,
+            S.cfg.privacy_mode
+          );
           prevEl.textContent = `安装路径：${tp}`;
           prevEl.title = tp;
+        }
+      } else if (k === 'nbtFilter') {
+        const slot = document.getElementById('nbt-tree-slot');
+        if (slot && S.nbtResult?.root) {
+          slot.innerHTML = renderNbtTreeNode(S.nbtResult.root, v, 0) || '<div style="padding:16px;text-align:center;color:var(--t3)">没有匹配该关键词的 NBT 节点</div>';
         }
       } else if (k === 'labSearch') {
         const gs = document.getElementById('lab-grid-slot');
@@ -3085,6 +3494,11 @@ async function setupListeners() {
       if (S.page === 'downloads') renderPage(false);
     }
   });
+  await listen('update-progress', ({ payload }) => {
+    if (!payload) return;
+    S.updateProgress = payload;
+    if (S.page === 'settings') renderPage(false);
+  });
   await listen('launch-exit', ({ payload }) => {
     S.runningPid = null;
     S.cfg.total_play_seconds = (S.cfg.total_play_seconds || 0) + (payload.elapsed_secs || 0);
@@ -3153,6 +3567,7 @@ async function boot() {
   if (cli.home_edit) S.homeEditMode = true;
   if (cli.skin_official) S.skinTab = 'official';
   if (cli.vs_tab) S.vsTab = cli.vs_tab;
+  if (cli.vs_sub) S.vsContentSub = cli.vs_sub;
   if (cli.lab_tool) S.activeLabTool = cli.lab_tool;
   if (cli.quiz_mode) S.quizMode = cli.quiz_mode;
   if (cli.page && PAGE_META[cli.page]) {
@@ -3164,6 +3579,7 @@ async function boot() {
   applyWallpaperUrl(null);
   renderAll(false);
   if (cli.open_palette) openPalette();
+  if (cli.open_servers) openServersModal();
   if (cli.open_wizard) {
     openModal({ type: 'create-wizard', width: '560px' });
     loadManifest();
@@ -3189,13 +3605,17 @@ async function boot() {
     if (S.quizMode === 'exam') S.examPaper = await invoke('generate_exam_paper_cmd');
     renderPage(false);
   }
-  if (S.page === 'version-settings') loadVersionSettingsData();
   if (!cli.open_wizard && !S.manifestVersions.length) loadManifest().catch(() => {});
 
   const waitNet = cli.open_detail
     ? Promise.race([pRes, new Promise((r) => setTimeout(r, 4500))])
     : Promise.race([Promise.all([pNews, pRes]), new Promise((r) => setTimeout(r, 1500))]);
   await Promise.all([pLocal, waitNet]);
+  if (S.page === 'version-settings') await loadVersionSettingsData();
+  if (S.page === 'lab' && S.activeLabTool === 'nbt' && !S.nbtResult && S.worlds?.length) {
+    S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: `${S.worlds[0].path}\\level.dat` }).catch(() => null);
+    renderPage(false);
+  }
   if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id, S.modrinthHits[0].author || '');
   finishSplash();
   if (cli.launch_version) {

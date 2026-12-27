@@ -1,10 +1,16 @@
+use crate::core::nbt;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::path::Path;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-#[allow(dead_code)]
-use serde::Serialize;
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SavedServer {
+    pub name: String,
+    pub address: String,
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ServerStatus {
@@ -15,6 +21,8 @@ pub struct ServerStatus {
     pub players_max: i64,
     pub version_name: String,
     pub motd: String,
+    pub favicon_data_url: Option<String>,
+    pub player_sample: Vec<String>,
     pub error: Option<String>,
 }
 
@@ -30,14 +38,20 @@ pub async fn ping_server(raw_address: &str) -> ServerStatus {
             players_max: 0,
             version_name: String::new(),
             motd: String::new(),
+            favicon_data_url: None,
+            player_sample: Vec::new(),
             error: Some("请输入服务器地址".into()),
         };
     }
 
     let (host, port) = parse_host_port(trimmed);
-    let addr = format!("{}:{}", host, port);
+    let addr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{}]:{}", host, port)
+    } else {
+        format!("{}:{}", host, port)
+    };
 
-    match tokio::time::timeout(Duration::from_secs(4), do_slp(&host, port, &addr)).await {
+    match tokio::time::timeout(Duration::from_secs(4), do_slp(&host, port, &addr, trimmed)).await {
         Ok(Ok(status)) => status,
         Ok(Err(e)) => ServerStatus {
             address: trimmed.to_string(),
@@ -47,6 +61,8 @@ pub async fn ping_server(raw_address: &str) -> ServerStatus {
             players_max: 0,
             version_name: String::new(),
             motd: String::new(),
+            favicon_data_url: None,
+            player_sample: Vec::new(),
             error: Some(e),
         },
         Err(_) => ServerStatus {
@@ -57,12 +73,59 @@ pub async fn ping_server(raw_address: &str) -> ServerStatus {
             players_max: 0,
             version_name: String::new(),
             motd: String::new(),
+            favicon_data_url: None,
+            player_sample: Vec::new(),
             error: Some("连接超时 (4s)".into()),
         },
     }
 }
 
-async fn do_slp(host: &str, port: u16, addr: &str) -> Result<ServerStatus, String> {
+/// Concurrently pings multiple servers in parallel via tokio JoinSet (preserves input order).
+pub async fn ping_servers_batch(addresses: Vec<String>) -> Vec<ServerStatus> {
+    let mut set = tokio::task::JoinSet::new();
+    let total = addresses.len();
+    for (idx, addr) in addresses.into_iter().take(24).enumerate() {
+        set.spawn(async move { (idx, ping_server(&addr).await) });
+    }
+    let mut slots: Vec<Option<ServerStatus>> = vec![None; total.min(24)];
+    while let Some(res) = set.join_next().await {
+        if let Ok((idx, st)) = res {
+            if idx < slots.len() {
+                slots[idx] = Some(st);
+            }
+        }
+    }
+    slots.into_iter().flatten().collect()
+}
+
+/// Reads Minecraft's `servers.dat` (NBT) to import all in-game multiplayer servers in one click.
+pub fn import_servers_dat(game_dir: &Path) -> Result<Vec<SavedServer>, String> {
+    let dat_path = game_dir.join("servers.dat");
+    if !dat_path.is_file() {
+        return Err(format!("未找到 {}，请先在 Minecraft 多人游戏里添加过服务器", dat_path.display()));
+    }
+    let (_, _, root) = nbt::parse_nbt_file(&dat_path)?;
+    let Some(list) = root.get("servers").and_then(|t| t.as_list()) else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for item in list {
+        let addr = item.get("ip").and_then(|t| t.as_str()).unwrap_or("").trim().to_string();
+        if addr.is_empty() {
+            continue;
+        }
+        let name = item
+            .get("name")
+            .and_then(|t| t.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| addr.clone());
+        out.push(SavedServer { name, address: addr });
+    }
+    Ok(out)
+}
+
+async fn do_slp(host: &str, port: u16, addr: &str, orig: &str) -> Result<ServerStatus, String> {
     let start = Instant::now();
     let mut stream = TcpStream::connect(addr)
         .await
@@ -110,15 +173,33 @@ async fn do_slp(host: &str, port: u16, addr: &str) -> Result<ServerStatus, Strin
         .unwrap_or("Minecraft")
         .to_string();
     let motd = flatten_motd(v.get("description"));
+    let favicon_data_url = v
+        .get("favicon")
+        .and_then(|x| x.as_str())
+        .filter(|s| s.starts_with("data:image/"))
+        .map(|s| s.replace(['\r', '\n'], ""));
+    let player_sample = v
+        .get("players")
+        .and_then(|p| p.get("sample"))
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|p| p.get("name").and_then(|s| s.as_str()).map(|s| s.to_string()))
+                .take(8)
+                .collect()
+        })
+        .unwrap_or_default();
 
     Ok(ServerStatus {
-        address: addr.to_string(),
+        address: orig.to_string(),
         online: true,
         latency_ms,
         players_online,
         players_max,
         version_name,
         motd,
+        favicon_data_url,
+        player_sample,
         error: None,
     })
 }

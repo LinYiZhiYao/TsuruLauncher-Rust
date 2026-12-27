@@ -6,15 +6,19 @@ use crate::core::java::{self, JavaRuntime};
 use crate::core::loader::{self, LoaderKind, LoaderVersionItem, UpdateCheckResult};
 use crate::core::minecraft::{self, LaunchRequest, LiveProcessBuffer, LocalInstance};
 use crate::core::modrinth::{
-    self, ProjectDetail, ProjectKind, ProjectVersion, ResourceSource, SearchFilter, SearchResult,
+    self, ProjectDetail, ProjectKind, ProjectVersion, ResolvedDependency, ResourceSource,
+    SearchFilter, SearchResult,
 };
-use crate::core::mods::{self, ContentSubTab, GenericContentItem, ModJarInfo, SavedWorld};
+use crate::core::mods::{self, ContentSubTab, GenericContentItem, ModAuditReport, ModJarInfo, SavedWorld};
 use crate::core::mojang::{self, ManifestVersion};
+use crate::core::nbt::{self, NbtInspectResult};
 use crate::core::parity_services::{self, MinecraftNewsItem};
 use crate::core::quiz::{self, ExamPaper, PythonRunResult, QuizBank, QuizProgress};
-use crate::core::server_ping::{self, ServerStatus};
+use crate::core::server_ping::{self, SavedServer, ServerStatus};
 use crate::core::skin;
+use crate::core::updater;
 use crate::core::win_dialog;
+use crate::core::world_tools::{self, RichWorldInfo, ScreenshotItem, WorldBackupInfo};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 use serde::Serialize;
@@ -35,11 +39,13 @@ pub struct CliBootstrap {
     pub home_edit: bool,
     pub skin_official: bool,
     pub vs_tab: Option<String>,
+    pub vs_sub: Option<String>,
     pub lab_tool: Option<String>,
     pub quiz_mode: Option<String>,
     pub open_detail: bool,
     pub open_palette: bool,
     pub open_wizard: bool,
+    pub open_servers: bool,
     pub privacy: bool,
     pub launch_version: Option<String>,
     pub screenshot_path: Option<String>,
@@ -1615,4 +1621,197 @@ pub fn capture_window_png_cmd(app: AppHandle, path: String) -> Result<String, St
         let _ = (app, path);
         Err("仅支持 Windows 截图".into())
     }
+}
+
+// ── 11. V1.3 POWER FEATURES: MOD AUDIT, DEPS, WORLDS/BACKUPS, SCREENSHOTS, SERVERS, NBT, UPDATER ──
+
+#[tauri::command]
+pub async fn audit_instance_mods_cmd(
+    instance_id: String,
+    loader: String,
+    state: State<'_, AppState>,
+) -> Result<ModAuditReport, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        let list = mods::scan_mods_dir(&gdir.join("mods"));
+        mods::audit_mods(&list, &loader)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn resolve_mod_deps_cmd(
+    dep_refs: Vec<String>,
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ResolvedDependency>, String> {
+    let (gdir, prefer_mcim, custom_api) = {
+        let g = state.cfg.lock().unwrap();
+        (
+            resolve_game_dir(&g, &instance_id),
+            g.prefer_mcim_mirror,
+            g.modrinth_api_url.clone(),
+        )
+    };
+    let installed_ids: Vec<String> = tokio::task::spawn_blocking(move || {
+        mods::scan_mods_dir(&gdir.join("mods"))
+            .into_iter()
+            .filter(|m| !m.disabled)
+            .flat_map(|m| {
+                let mut ids = Vec::new();
+                if !m.mod_id.is_empty() {
+                    ids.push(m.mod_id);
+                }
+                ids.extend(m.provides);
+                ids
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default();
+
+    Ok(modrinth::resolve_modrinth_dependencies(
+        &dep_refs,
+        &installed_ids,
+        prefer_mcim,
+        &custom_api,
+    )
+    .await)
+}
+
+#[tauri::command]
+pub async fn list_worlds_rich_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RichWorldInfo>, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || world_tools::list_worlds_rich(&gdir, &instance_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_world_backups_cmd(instance_id: String) -> Result<Vec<WorldBackupInfo>, String> {
+    tokio::task::spawn_blocking(move || world_tools::list_world_backups(&instance_id))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn backup_world_cmd(
+    instance_id: String,
+    folder_name: String,
+    state: State<'_, AppState>,
+) -> Result<WorldBackupInfo, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || world_tools::backup_world_zip(&gdir, &instance_id, &folder_name))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn restore_world_backup_cmd(
+    instance_id: String,
+    backup_path: String,
+    world_name: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        world_tools::restore_world_backup(&gdir, Path::new(&backup_path), &world_name)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn list_screenshots_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ScreenshotItem>, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || world_tools::list_screenshots_gallery(&gdir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn copy_screenshot_to_clipboard_cmd(path: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || world_tools::copy_image_to_clipboard(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn read_image_full_data_url_cmd(path: String) -> Option<String> {
+    file_to_image_data_url(Path::new(&path))
+}
+
+#[tauri::command]
+pub async fn ping_servers_batch_cmd(addresses: Vec<String>) -> Vec<ServerStatus> {
+    server_ping::ping_servers_batch(addresses).await
+}
+
+#[tauri::command]
+pub async fn import_servers_dat_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<SavedServer>, String> {
+    let (gdir, root_dir) = {
+        let g = state.cfg.lock().unwrap();
+        (resolve_game_dir(&g, &instance_id), PathBuf::from(&g.game_path))
+    };
+    tokio::task::spawn_blocking(move || {
+        if gdir.join("servers.dat").is_file() {
+            server_ping::import_servers_dat(&gdir)
+        } else {
+            server_ping::import_servers_dat(&root_dir)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn inspect_nbt_file_cmd(path: String) -> Result<NbtInspectResult, String> {
+    tokio::task::spawn_blocking(move || nbt::inspect_nbt_file(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn download_and_apply_update_cmd(
+    app: AppHandle,
+    setup_url: String,
+    sums_url: Option<String>,
+    version_tag: String,
+    silent: bool,
+) -> Result<String, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不可用".to_string())?;
+    updater::download_and_launch_update(
+        &win,
+        &setup_url,
+        sums_url.as_deref(),
+        &version_tag,
+        silent,
+    )
+    .await
 }

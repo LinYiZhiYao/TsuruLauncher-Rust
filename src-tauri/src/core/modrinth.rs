@@ -853,6 +853,127 @@ pub async fn install_latest_file(
     install_specific_file(&file.url, &file.filename, kind, target_dir, prefer_mcim).await
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct ResolvedDependency {
+    pub dep_ref: String,
+    pub project_id: String,
+    pub slug: String,
+    pub title: String,
+    pub icon_url: Option<String>,
+    pub already_installed: bool,
+}
+
+/// Batch-resolves Modrinth `required_dep_ids` (supporting both `<project_id>` and `ver:<version_id>`)
+/// in at most 2 fast HTTP calls so the Install Picker can render an interactive dependency checklist!
+pub async fn resolve_modrinth_dependencies(
+    dep_refs: &[String],
+    installed_mod_ids: &[String],
+    prefer_mcim: bool,
+    custom_api: &str,
+) -> Vec<ResolvedDependency> {
+    if dep_refs.is_empty() {
+        return Vec::new();
+    }
+    let client = build_http_client();
+    let endpoints = modrinth_endpoints(prefer_mcim, custom_api);
+
+    let mut ver_ids: Vec<String> = Vec::new();
+    let mut ver_to_proj: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut proj_ids: Vec<String> = Vec::new();
+
+    for r in dep_refs.iter().take(12) {
+        if let Some(vid) = r.strip_prefix("ver:") {
+            ver_ids.push(vid.to_string());
+        } else if !r.trim().is_empty() {
+            proj_ids.push(r.trim().to_string());
+        }
+    }
+
+    if !ver_ids.is_empty() {
+        if let Ok(ids_json) = serde_json::to_string(&ver_ids) {
+            for (base, _) in &endpoints {
+                let url = format!("{}/versions", base);
+                if let Ok(resp) = client.get(&url).query(&[("ids", ids_json.as_str())]).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(arr) = resp.json::<Vec<Value>>().await {
+                            for v in arr {
+                                let vid = v.get("id").and_then(|s| s.as_str()).unwrap_or("");
+                                let pid = v.get("project_id").and_then(|s| s.as_str()).unwrap_or("");
+                                if !vid.is_empty() && !pid.is_empty() {
+                                    ver_to_proj.insert(vid.to_string(), pid.to_string());
+                                    if !proj_ids.iter().any(|x| x == pid) {
+                                        proj_ids.push(pid.to_string());
+                                    }
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut proj_meta: std::collections::HashMap<String, (String, String, Option<String>)> = std::collections::HashMap::new();
+    if !proj_ids.is_empty() {
+        if let Ok(ids_json) = serde_json::to_string(&proj_ids) {
+            for (base, _) in &endpoints {
+                let url = format!("{}/projects", base);
+                if let Ok(resp) = client.get(&url).query(&[("ids", ids_json.as_str())]).send().await {
+                    if resp.status().is_success() {
+                        if let Ok(arr) = resp.json::<Vec<Value>>().await {
+                            for p in arr {
+                                let pid = p.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                let slug = p.get("slug").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                let title = p.get("title").and_then(|s| s.as_str()).unwrap_or(&slug).to_string();
+                                let icon = p.get("icon_url").and_then(|s| s.as_str()).map(|s| s.to_string());
+                                if !pid.is_empty() {
+                                    proj_meta.insert(pid, (slug, title, icon));
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let inst_low: Vec<String> = installed_mod_ids.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let mut out = Vec::new();
+    let mut seen_proj: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for r in dep_refs.iter().take(12) {
+        let pid = if let Some(vid) = r.strip_prefix("ver:") {
+            ver_to_proj.get(vid).cloned().unwrap_or_default()
+        } else {
+            r.trim().to_string()
+        };
+        if pid.is_empty() || !seen_proj.insert(pid.clone()) {
+            continue;
+        }
+        let (slug, title, icon_url) = proj_meta
+            .get(&pid)
+            .cloned()
+            .unwrap_or_else(|| (pid.clone(), pid.clone(), None));
+        let slug_low = slug.to_ascii_lowercase();
+        let slug_us = slug_low.replace('-', "_");
+        let already_installed = inst_low.iter().any(|m| {
+            m == &slug_low
+                || m == &slug_us
+                || (slug_low == "fabric-api" && (m == "fabric" || m == "fabric-api"))
+        });
+        out.push(ResolvedDependency {
+            dep_ref: r.clone(),
+            project_id: pid,
+            slug,
+            title,
+            icon_url,
+            already_installed,
+        });
+    }
+    out
+}
+
 pub fn format_downloads(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)

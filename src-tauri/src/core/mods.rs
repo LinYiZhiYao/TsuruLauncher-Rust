@@ -113,6 +113,28 @@ pub struct ModJarInfo {
     pub game_versions: Vec<String>,
     pub disabled: bool,
     pub size_kb: u64,
+    pub depends: Vec<String>,
+    pub breaks: Vec<String>,
+    pub provides: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModAuditIssue {
+    pub kind: String,        // "duplicate" | "missing_dep" | "conflict" | "loader_mismatch"
+    pub severity: String,    // "error" | "warn"
+    pub title: String,
+    pub detail: String,
+    pub action_label: Option<String>,
+    pub action_path: Option<String>,
+    pub search_query: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModAuditReport {
+    pub total_enabled: usize,
+    pub error_count: usize,
+    pub warn_count: usize,
+    pub issues: Vec<ModAuditIssue>,
 }
 
 impl ModJarInfo {
@@ -175,6 +197,9 @@ pub fn inspect_mod_jar(jar_path: &Path, disabled: bool) -> ModJarInfo {
         game_versions: Vec::new(),
         disabled,
         size_kb,
+        depends: Vec::new(),
+        breaks: Vec::new(),
+        provides: Vec::new(),
     };
 
     if let Ok(file) = fs::File::open(jar_path) {
@@ -226,6 +251,14 @@ fn read_zip_text(zip: &mut zip::ZipArchive<fs::File>, name: &str) -> Option<Stri
     Some(buf)
 }
 
+fn is_virtual_mod_id(id: &str) -> bool {
+    matches!(
+        id.to_ascii_lowercase().as_str(),
+        "" | "minecraft" | "java" | "fabricloader" | "fabric-loader" | "forge" | "neoforge"
+            | "quilt_loader" | "fmlcore" | "lowcodeloader" | "mclanguage" | "javafml" | "mixinextras"
+    )
+}
+
 fn parse_fabric_json(txt: &str, loader: &str, info: &mut ModJarInfo) {
     info.loader = loader.into();
     if let Ok(v) = serde_json::from_str::<Value>(txt) {
@@ -234,11 +267,33 @@ fn parse_fabric_json(txt: &str, loader: &str, info: &mut ModJarInfo) {
             if !name.trim().is_empty() { info.display_name = name.to_string(); }
         }
         if let Some(ver) = v.get("version").and_then(|s| s.as_str()) { info.version = ver.to_string(); }
-        if let Some(mc) = v.get("depends").and_then(|d| d.get("minecraft")) {
-            if let Some(s) = mc.as_str() { info.game_versions.push(s.to_string()); }
-            else if let Some(arr) = mc.as_array() {
-                for item in arr.iter().take(2) {
-                    if let Some(s) = item.as_str() { info.game_versions.push(s.to_string()); }
+        if let Some(deps) = v.get("depends").and_then(|d| d.as_object()) {
+            for (k, val) in deps {
+                if k == "minecraft" {
+                    if let Some(s) = val.as_str() { info.game_versions.push(s.to_string()); }
+                    else if let Some(arr) = val.as_array() {
+                        for item in arr.iter().take(2) {
+                            if let Some(s) = item.as_str() { info.game_versions.push(s.to_string()); }
+                        }
+                    }
+                } else if !is_virtual_mod_id(k) {
+                    info.depends.push(k.to_ascii_lowercase());
+                }
+            }
+        }
+        for key in ["breaks", "conflicts"] {
+            if let Some(map) = v.get(key).and_then(|d| d.as_object()) {
+                for k in map.keys() {
+                    if !is_virtual_mod_id(k) && !info.breaks.iter().any(|b| b.eq_ignore_ascii_case(k)) {
+                        info.breaks.push(k.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        if let Some(prov) = v.get("provides").and_then(|p| p.as_array()) {
+            for item in prov {
+                if let Some(s) = item.as_str() {
+                    info.provides.push(s.to_ascii_lowercase());
                 }
             }
         }
@@ -266,9 +321,24 @@ fn parse_quilt_json(txt: &str, info: &mut ModJarInfo) {
         }
         if let Some(deps) = ql.get("depends").and_then(|d| d.as_array()) {
             for dep in deps {
-                if dep.get("id").and_then(|s| s.as_str()) == Some("minecraft") {
-                    if let Some(vs) = dep.get("versions").and_then(|x| x.as_str()) {
-                        info.game_versions.push(vs.to_string());
+                let optional = dep.get("optional").and_then(|b| b.as_bool()).unwrap_or(false);
+                if let Some(dep_id) = dep.get("id").and_then(|s| s.as_str()) {
+                    if dep_id == "minecraft" {
+                        if let Some(vs) = dep.get("versions").and_then(|x| x.as_str()) {
+                            info.game_versions.push(vs.to_string());
+                        }
+                    } else if !optional && !is_virtual_mod_id(dep_id) {
+                        info.depends.push(dep_id.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+        if let Some(breaks) = ql.get("breaks").and_then(|b| b.as_array()) {
+            for item in breaks {
+                let id_opt = item.as_str().or_else(|| item.get("id").and_then(|s| s.as_str()));
+                if let Some(bid) = id_opt {
+                    if !is_virtual_mod_id(bid) {
+                        info.breaks.push(bid.to_ascii_lowercase());
                     }
                 }
             }
@@ -279,28 +349,195 @@ fn parse_quilt_json(txt: &str, info: &mut ModJarInfo) {
 fn parse_mods_toml(txt: &str, info: &mut ModJarInfo) {
     let lower = txt.to_ascii_lowercase();
     info.loader = if lower.contains("neoforge") { "NeoForge".into() } else { "Forge".into() };
-    let mut in_mc_dep = false;
+    let mut in_dep_block = false;
+    let mut cur_dep_id = String::new();
+    let mut cur_dep_mandatory = false;
+    let flush_dep = |dep_id: &mut String, mandatory: &mut bool, info: &mut ModJarInfo| {
+        if *mandatory && !dep_id.is_empty() && !is_virtual_mod_id(dep_id) && !dep_id.eq_ignore_ascii_case(&info.mod_id) {
+            let low = dep_id.to_ascii_lowercase();
+            if !info.depends.contains(&low) {
+                info.depends.push(low);
+            }
+        }
+        dep_id.clear();
+        *mandatory = false;
+    };
     for line in txt.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("[[dependencies.") {
-            in_mc_dep = false;
+            flush_dep(&mut cur_dep_id, &mut cur_dep_mandatory, info);
+            in_dep_block = true;
+            continue;
         }
-        if let Some(val) = extract_toml_str(trimmed, "displayName") {
+        if trimmed.starts_with("[[mods]]") {
+            flush_dep(&mut cur_dep_id, &mut cur_dep_mandatory, info);
+            in_dep_block = false;
+            continue;
+        }
+        if in_dep_block {
+            if let Some(val) = extract_toml_str(trimmed, "modId") {
+                cur_dep_id = val;
+            } else if trimmed.starts_with("mandatory") {
+                cur_dep_mandatory = trimmed.contains("true");
+            } else if trimmed.starts_with("type") && trimmed.contains("required") {
+                cur_dep_mandatory = true;
+            } else if cur_dep_id == "minecraft" {
+                if let Some(vr) = extract_toml_str(trimmed, "versionRange") {
+                    info.game_versions.push(vr);
+                }
+            }
+        } else if let Some(val) = extract_toml_str(trimmed, "displayName") {
             info.display_name = val;
         } else if let Some(val) = extract_toml_str(trimmed, "modId") {
-            if val == "minecraft" {
-                in_mc_dep = true;
-            } else if info.mod_id.is_empty() && val != "forge" && val != "neoforge" {
+            if info.mod_id.is_empty() && val != "forge" && val != "neoforge" && val != "minecraft" {
                 info.mod_id = val;
             }
         } else if let Some(val) = extract_toml_str(trimmed, "version") {
             if info.version.is_empty() && !val.contains("${") { info.version = val; }
-        } else if in_mc_dep {
-            if let Some(vr) = extract_toml_str(trimmed, "versionRange") {
-                info.game_versions.push(vr);
-                in_mc_dep = false;
+        }
+    }
+    flush_dep(&mut cur_dep_id, &mut cur_dep_mandatory, info);
+}
+
+/// Runs a full offline Mod health audit: duplicate IDs, loader mismatches, explicit conflicts, missing required dependencies.
+pub fn audit_mods(mods: &[ModJarInfo], instance_loader: &str) -> ModAuditReport {
+    use std::collections::{HashMap, HashSet};
+    let enabled: Vec<&ModJarInfo> = mods.iter().filter(|m| !m.disabled).collect();
+    let mut issues: Vec<ModAuditIssue> = Vec::new();
+    let mut id_groups: HashMap<String, Vec<&ModJarInfo>> = HashMap::new();
+    let mut present_ids: HashSet<String> = HashSet::new();
+
+    for m in &enabled {
+        let low = m.mod_id.trim().to_ascii_lowercase();
+        if !low.is_empty() {
+            id_groups.entry(low.clone()).or_default().push(m);
+            present_ids.insert(low);
+        }
+        for p in &m.provides {
+            present_ids.insert(p.to_ascii_lowercase());
+        }
+    }
+    let has_fabric_api = present_ids.contains("fabric-api")
+        || present_ids.contains("fabric")
+        || present_ids.contains("quilted_fabric_api");
+
+    // 1. Duplicate mod IDs
+    for (id, group) in &id_groups {
+        if group.len() > 1 {
+            let names: Vec<String> = group.iter().map(|m| m.file_name.clone()).collect();
+            let disable_target = group
+                .last()
+                .map(|m| m.path.to_string_lossy().to_string());
+            issues.push(ModAuditIssue {
+                kind: "duplicate".into(),
+                severity: "error".into(),
+                title: format!("检测到重复模组 ID：{}", id),
+                detail: format!("共有 {} 个启用文件声明了相同 ID：{}", group.len(), names.join(" / ")),
+                action_label: Some("禁用多余副本".into()),
+                action_path: disable_target,
+                search_query: None,
+            });
+        }
+    }
+
+    // 2. Loader mismatch
+    let inst_l = instance_loader.trim().to_ascii_lowercase();
+    if matches!(inst_l.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+        for m in &enabled {
+            let ml = m.loader.trim().to_ascii_lowercase();
+            let incompatible = match inst_l.as_str() {
+                "fabric" => matches!(ml.as_str(), "forge" | "neoforge"),
+                "quilt" => matches!(ml.as_str(), "forge" | "neoforge"),
+                "forge" => matches!(ml.as_str(), "fabric" | "quilt"),
+                "neoforge" => matches!(ml.as_str(), "fabric" | "quilt"),
+                _ => false,
+            };
+            if incompatible {
+                issues.push(ModAuditIssue {
+                    kind: "loader_mismatch".into(),
+                    severity: "error".into(),
+                    title: format!("加载器不兼容：{}", m.display_name),
+                    detail: format!("当前实例为 {}，但 {} 是 {} 模组，启动时可能会崩溃或被忽略。", instance_loader, m.file_name, m.loader),
+                    action_label: Some("禁用此模组".into()),
+                    action_path: Some(m.path.to_string_lossy().to_string()),
+                    search_query: None,
+                });
             }
         }
+    }
+
+    // 3. Explicit breaks / conflicts
+    let mut seen_conflicts: HashSet<(String, String)> = HashSet::new();
+    for m in &enabled {
+        for b in &m.breaks {
+            let blow = b.to_ascii_lowercase();
+            if present_ids.contains(&blow) && blow != m.mod_id.to_ascii_lowercase() {
+                let pair = if m.mod_id < blow {
+                    (m.mod_id.clone(), blow.clone())
+                } else {
+                    (blow.clone(), m.mod_id.clone())
+                };
+                if seen_conflicts.insert(pair) {
+                    issues.push(ModAuditIssue {
+                        kind: "conflict".into(),
+                        severity: "error".into(),
+                        title: format!("显式冲突：{} 与 {}", m.display_name, b),
+                        detail: format!("{} 声明与模组 {} 互斥（breaks/conflicts），同时启用可能导致崩溃。", m.display_name, b),
+                        action_label: Some("禁用此模组".into()),
+                        action_path: Some(m.path.to_string_lossy().to_string()),
+                        search_query: None,
+                    });
+                }
+            }
+        }
+    }
+
+    // 4. Missing required dependencies
+    let mut missing_map: HashMap<String, Vec<String>> = HashMap::new();
+    for m in &enabled {
+        for dep in &m.depends {
+            let dlow = dep.to_ascii_lowercase();
+            if is_virtual_mod_id(&dlow) || present_ids.contains(&dlow) {
+                continue;
+            }
+            if has_fabric_api && (dlow == "fabric" || dlow == "fabric-api" || dlow.starts_with("fabric-")) {
+                continue;
+            }
+            missing_map
+                .entry(dlow)
+                .or_default()
+                .push(m.display_name.clone());
+        }
+    }
+    for (dep_id, requirers) in missing_map {
+        let search = if dep_id == "fabric" || dep_id.starts_with("fabric-") {
+            "fabric-api".to_string()
+        } else {
+            dep_id.clone()
+        };
+        issues.push(ModAuditIssue {
+            kind: "missing_dep".into(),
+            severity: "warn".into(),
+            title: format!("可能缺少前置依赖：{}", dep_id),
+            detail: format!("以下模组声明需要 {}：{}", dep_id, requirers.into_iter().take(4).collect::<Vec<_>>().join("、")),
+            action_label: Some("去资源站搜索安装".into()),
+            action_path: None,
+            search_query: Some(search),
+        });
+    }
+
+    issues.sort_by(|a, b| {
+        let rank = |s: &str| if s == "error" { 0 } else { 1 };
+        rank(&a.severity).cmp(&rank(&b.severity)).then_with(|| a.title.cmp(&b.title))
+    });
+    let error_count = issues.iter().filter(|i| i.severity == "error").count();
+    let warn_count = issues.iter().filter(|i| i.severity != "error").count();
+
+    ModAuditReport {
+        total_enabled: enabled.len(),
+        error_count,
+        warn_count,
+        issues,
     }
 }
 

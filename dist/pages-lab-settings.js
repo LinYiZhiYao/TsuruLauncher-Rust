@@ -13,6 +13,7 @@ const LAB_TOOLS = [
   { id: 'text',     name: '文本 / 编码工具',  desc: 'Base64、URL 编解码与 JSON 美化压缩，全部在本地离线处理',                       cat: '工具', ic: 'code' },
   { id: 'quiz',     name: 'NCRE 二级 Python 刷题', desc: '内置 620 道完整题库 · 6 视图（含 120 分钟 100 分全真模拟考与本机 Python 判题）', cat: '学习', ic: 'book' },
   { id: 'ai',       name: 'AI 工具管理器',    desc: '检测 OpenClaw / Claude Code / DSH，支持一键检查更新、全部更新与桌面快捷方式', cat: '工具', ic: 'wrench' },
+  { id: 'nbt',      name: 'NBT 结构浏览器',   desc: '纯 Rust 离线解析 level.dat / servers.dat / .nbt，支持树形展开、搜索过滤与 JSON 导出', cat: '世界', ic: 'database' },
 ];
 
 export function renderLabGridCards(S) {
@@ -294,6 +295,8 @@ export function renderLabToolDetail(S) {
     </div>`;
   } else if (tool === 'quiz') {
     body = renderNcreQuiz(S);
+  } else if (tool === 'nbt') {
+    body = renderNbtExplorer(S);
   }
 
   return `<div class="page-pad">
@@ -302,6 +305,87 @@ export function renderLabToolDetail(S) {
       <button class="btn-ghost ${isFav ? 'active' : ''}" data-act="toggle-lab-fav" data-key="${esc(tool)}">${icon('star', 14, '', isFav ? 'currentColor' : 'none')} ${isFav ? '已加入常用收藏' : '收藏到常用'}</button>
     </div>
     ${body}
+  </div>`;
+}
+
+export function renderNbtTreeNode(node, filter, depth = 0) {
+  const q = (filter || '').trim().toLowerCase();
+  const selfMatch = !q
+    || (node.name || '').toLowerCase().includes(q)
+    || (node.value || '').toLowerCase().includes(q)
+    || (node.tag_type || '').toLowerCase().includes(q);
+  const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+  if (hasChildren) {
+    const childHtml = node.children
+      .map((c) => renderNbtTreeNode(c, selfMatch && q ? '' : q, depth + 1))
+      .filter(Boolean)
+      .join('');
+    if (q && !selfMatch && !childHtml) return '';
+    const openAttr = depth < 2 || !!q ? 'open' : '';
+    return `<details ${openAttr}>
+      <summary>
+        <span class="nbt-tag-pill t-${esc(node.tag_type)}">${esc(node.tag_type)}</span>
+        <b style="color:var(--t1)">${esc(node.name)}</b>
+        <span style="color:var(--t3);font-size:11px">(${esc(node.value)})</span>
+      </summary>
+      ${childHtml}
+    </details>`;
+  }
+  if (q && !selfMatch) return '';
+  return `<div class="nbt-leaf">
+    <span class="nbt-tag-pill t-${esc(node.tag_type)}">${esc(node.tag_type)}</span>
+    <span style="color:var(--t2);font-weight:600">${esc(node.name)}:</span>
+    <span style="color:var(--t1);word-break:break-all">${esc(node.value)}</span>
+  </div>`;
+}
+
+function renderNbtExplorer(S) {
+  const res = S.nbtResult;
+  const view = S.nbtViewMode || 'tree';
+  const worlds = (S.worlds || []).slice(0, 4);
+  return `<div class="glass-card col" style="padding:20px;gap:14px">
+    <div class="row-between" style="flex-wrap:wrap;gap:8px">
+      <div>
+        <div style="font-size:18px;font-weight:700">Minecraft NBT 结构浏览器</div>
+        <div style="font-size:12px;color:var(--t3);margin-top:2px">自动识别 GZip / ZLib / 未压缩 Raw NBT，纯本地离线解析</div>
+      </div>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn-primary" style="padding:7px 15px;font-size:12.5px" data-act="pick-nbt-file">${icon('folder', 14)} 选择 .dat / .nbt 文件</button>
+        <button class="btn-ghost" data-act="load-nbt-servers">读取 servers.dat</button>
+        ${res ? `<button class="btn-ghost" data-act="copy-text" data-text="${esc(res.json_preview || '')}" data-label="已复制 NBT JSON 预览">${icon('copy', 13)} 复制 JSON</button>` : ''}
+      </div>
+    </div>
+
+    ${worlds.length ? `<div class="row" style="flex-wrap:wrap;gap:6px">
+      <span style="font-size:11.5px;color:var(--t3)">快捷加载本机存档 level.dat：</span>
+      ${worlds.map((w) => `<button class="btn-ghost btn-sm" data-act="inspect-world-nbt" data-path="${esc(w.path)}">${icon('globe', 12)} ${esc(w.folder_name)}</button>`).join('')}
+    </div>` : ''}
+
+    ${res ? `
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div class="row" style="gap:7px;flex-wrap:wrap">
+          <span class="badge-accent">${esc(res.file_name)}</span>
+          <span class="badge-info">${esc(res.compression)}</span>
+          <span class="badge-neutral">${(res.raw_bytes / 1024).toFixed(1)} KB</span>
+          <span class="badge-neutral">${res.total_nodes} 节点</span>
+        </div>
+        <div class="row" style="gap:8px">
+          ${view === 'tree' ? `<div class="search-box sm pill" style="width:200px"><span style="color:var(--t3);display:flex">${icon('search', 13)}</span><input placeholder="筛选字段名或数值..." value="${esc(S.nbtFilter || '')}" data-bind="nbtFilter" /></div>` : ''}
+          <div class="seg-control" data-seg="nbt-view">
+            <div class="seg-thumb"></div>
+            <button class="seg-btn ${view === 'tree' ? 'active' : ''}" data-act="set-nbt-view" data-val="tree">树形视图</button>
+            <button class="seg-btn ${view === 'json' ? 'active' : ''}" data-act="set-nbt-view" data-val="json">JSON 视图</button>
+          </div>
+        </div>
+      </div>
+      ${view === 'tree'
+        ? `<div class="nbt-tree" id="nbt-tree-slot">${renderNbtTreeNode(res.root, S.nbtFilter || '', 0) || '<div style="padding:16px;text-align:center;color:var(--t3)">没有匹配该关键词的 NBT 节点</div>'}</div>`
+        : `<pre class="nbt-tree" style="white-space:pre-wrap;user-select:text">${esc(res.json_preview || '')}</pre>`}
+    ` : `<div class="inset-card col" style="padding:36px 24px;align-items:center;text-align:center;gap:8px">
+      <div style="color:var(--accent)">${icon('database', 30)}</div>
+      <div style="font-size:14.5px;font-weight:700">选择一个 NBT 文件开始检查</div>
+      <div style="font-size:12px;color:var(--t3)">支持世界 <code>level.dat</code>、玩家 <code>playerdata/*.dat</code>、服务器列表 <code>servers.dat</code>、结构方块 <code>.nbt</code> 与数据包结构文件。</div>
+    </div>`}
   </div>`;
 }
 
@@ -760,15 +844,26 @@ export function renderSettings(S) {
           <div><div style="font-size:14px;font-weight:600">磁盘图标与临时缓存</div><div style="font-size:12px;color:var(--t3)">当前占用 ${(S.cacheBytes / (1024 * 1024)).toFixed(2)} MB</div></div>
           <button class="btn-ghost" data-act="clear-cache">一键清理缓存</button>
         </div>
-        <div class="settings-row row-between">
-          <div>
-            <div style="font-size:14px;font-weight:600">Tsuru Launcher v1.2.0（Rust + Tauri v2）</div>
-            <div style="font-size:12px;color:var(--t3)">${S.updateResult ? (S.updateResult.is_newer ? `发现新版本 ${esc(S.updateResult.latest_tag)}` : `已是最新版本 (${esc(S.updateResult.latest_tag)})`) : '通过 GitHub Releases SemVer 检测更新'}</div>
+        <div class="settings-row col" style="align-items:stretch;gap:10px">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div>
+              <div style="font-size:14px;font-weight:600">Tsuru Launcher v1.2.0（Rust + Tauri v2）</div>
+              <div style="font-size:12px;color:var(--t3)">${S.updateResult ? (S.updateResult.is_newer ? `发现新版本 ${esc(S.updateResult.latest_tag)}${S.updateResult.asset_size_bytes ? ` · ${(S.updateResult.asset_size_bytes / (1024 * 1024)).toFixed(2)} MB` : ''}` : `已是最新版本 (${esc(S.updateResult.latest_tag)})`) : '通过 GitHub Releases SemVer 检测更新，支持 SHA-256 校验一键热更'}</div>
+            </div>
+            <div class="row" style="flex-wrap:wrap">
+              ${S.updateResult?.is_newer && S.updateResult?.exe_download_url ? `<button class="btn-primary" style="padding:6px 14px;font-size:12px" data-act="apply-app-update" ${S.updateDownloading ? 'disabled' : ''}>${icon('shield', 13)} ${S.updateDownloading ? '校验下载中...' : '一键安全热更'}</button>` : ''}
+              ${S.updateResult?.is_newer ? `<button class="btn-ghost" style="padding:6px 12px;font-size:12px" data-act="open-url" data-url="${esc(S.updateResult.html_url)}">Release 页面</button>` : ''}
+              <button class="btn-ghost" data-act="check-updates" ${S.updateChecking || S.updateDownloading ? 'disabled' : ''}>${S.updateChecking ? '检查中...' : '检查更新'}</button>
+            </div>
           </div>
-          <div class="row">
-            ${S.updateResult?.is_newer ? `<button class="btn-primary" style="padding:6px 14px;font-size:12px" data-act="open-url" data-url="${esc(S.updateResult.exe_download_url || S.updateResult.html_url)}">下载新版</button>` : ''}
-            <button class="btn-ghost" data-act="check-updates" ${S.updateChecking ? 'disabled' : ''}>${S.updateChecking ? '检查中...' : '检查更新'}</button>
-          </div>
+          ${S.updateDownloading && S.updateProgress ? `<div class="inset-card col" style="padding:10px 13px;gap:6px">
+            <div class="row-between" style="font-size:11.5px;color:var(--t2)">
+              <span>${esc(S.updateProgress.stage || '正在下载更新...')}</span>
+              <span class="mono" style="color:var(--accent);font-weight:700">${S.updateProgress.percent || 0}%${S.updateProgress.total_mb > 0 ? ` (${S.updateProgress.downloaded_mb.toFixed(1)}/${S.updateProgress.total_mb.toFixed(1)} MB)` : ''}</span>
+            </div>
+            <div class="update-prog-track"><div class="update-prog-fill" style="width:${S.updateProgress.percent || 0}%"></div></div>
+          </div>` : ''}
+          ${S.updateResult?.is_newer && S.updateResult?.notes ? `<div class="inset-card" style="padding:10px 13px;font-size:11.5px;color:var(--t2);white-space:pre-wrap;max-height:110px;overflow-y:auto;line-height:1.55">${esc(S.updateResult.notes)}</div>` : ''}
         </div>
       </div>
     </div>

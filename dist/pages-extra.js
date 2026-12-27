@@ -203,8 +203,36 @@ export function renderVsTabBody(S) {
     const filteredMods = S.mods.filter((m) =>
       !mq || (m.display_name || '').toLowerCase().includes(mq) || (m.file_name || '').toLowerCase().includes(mq) || (m.loader || '').toLowerCase().includes(mq)
     );
-    const itemsHtml = sub === 'mods'
-      ? (filteredMods.length
+    let itemsHtml = '';
+    if (sub === 'mods') {
+      const audit = S.vsModAudit;
+      const auditHtml = audit ? (() => {
+        const cls = audit.error_count > 0 ? 'has-err' : (audit.warn_count > 0 ? 'has-warn' : 'ok');
+        const headText = audit.issues.length === 0
+          ? `体检通过：已扫描 ${audit.total_enabled} 个启用模组，未发现重复 ID、加载器冲突或缺失前置`
+          : `体检完成（${audit.total_enabled} 个启用模组）：${audit.error_count} 项严重问题 · ${audit.warn_count} 项缺失前置提示`;
+        return `<div class="audit-banner ${cls}" style="margin-bottom:4px">
+          <div class="row-between">
+            <div class="row" style="gap:7px">
+              <span style="color:${audit.error_count > 0 ? 'var(--danger)' : (audit.warn_count > 0 ? 'var(--warning)' : 'var(--success)')};display:flex">${icon('shield', 16)}</span>
+              <span style="font-size:13px;font-weight:700">${esc(headText)}</span>
+            </div>
+            <button class="chrome-btn" style="width:24px;height:24px" data-act="dismiss-mod-audit" title="收起报告">${icon('close', 12)}</button>
+          </div>
+          ${audit.issues.length ? `<div class="col" style="gap:6px">${audit.issues.map((iss) => `
+            <div class="audit-item">
+              <span class="audit-dot ${iss.severity === 'error' ? 'error' : 'warn'}"></span>
+              <div class="flex-1 truncate">
+                <div style="font-size:12.5px;font-weight:700;color:var(--t1)">${esc(iss.title)}</div>
+                <div style="font-size:11px;color:var(--t3);margin-top:2px;white-space:normal;line-height:1.45">${esc(iss.detail)}</div>
+              </div>
+              ${iss.action_path ? `<button class="btn-danger btn-sm" data-act="audit-disable-mod" data-path="${esc(iss.action_path)}">${esc(iss.action_label || '禁用')}</button>` : ''}
+              ${iss.search_query ? `<button class="btn-primary btn-sm" style="min-height:28px;padding:0 11px;border-radius:999px;font-size:11.5px" data-act="audit-search-dep" data-val="${esc(iss.search_query)}">${esc(iss.action_label || '去安装')}</button>` : ''}
+            </div>`).join('')}</div>` : ''}
+        </div>`;
+      })() : '';
+
+      const modCards = filteredMods.length
         ? filteredMods.map((m) => {
             const gv = Array.isArray(m.game_versions) && m.game_versions.length ? m.game_versions.slice(0, 2).join('/') : '';
             const kb = m.size_kb != null ? Math.max(1, Number(m.size_kb)) : Math.max(1, Math.round((m.size_bytes || 0) / 1024));
@@ -226,8 +254,89 @@ export function renderVsTabBody(S) {
              <div style="font-size:15px;font-weight:700">${S.mods.length ? '没有匹配的模组' : '这个目录里还没有模组'}</div>
              <div style="font-size:12px;color:var(--t3)">${S.mods.length ? '试试清空搜索关键词。' : '点右上角「添加内容」直接去资源站找，或把 .jar 拖进窗口即可安装。'}</div>
              ${!S.mods.length ? `<button class="btn-primary" style="margin-top:4px;padding:8px 18px" data-act="nav" data-page="resources">${icon('plus', 14)} 去资源站挑选模组</button>` : ''}
-           </div>`)
-      : (S.vsGenericContent.length
+           </div>`;
+      itemsHtml = `${auditHtml}${modCards}`;
+    } else if (sub === 'worlds') {
+      const worlds = S.vsRichWorlds || [];
+      const backups = S.vsWorldBackups || [];
+      const worldCards = worlds.length
+        ? worlds.map((w) => {
+            const busy = S.vsWorldBackingUp === w.folder_name;
+            const modeCls = w.hardcore ? 'badge-warn' : 'badge-accent';
+            return `<div class="glass-card-sm specular-card world-rich-card">
+              <div class="world-icon-box">
+                ${w.icon_data_url ? `<img src="${w.icon_data_url}" alt="${esc(w.level_name)}" />` : icon('globe', 24)}
+              </div>
+              <div class="flex-1 truncate col" style="gap:4px">
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <span class="truncate" style="font-size:14px;font-weight:700;color:var(--t1)">${esc(w.level_name)}</span>
+                  <span class="${modeCls}">${esc(w.game_mode)}</span>
+                  ${w.version_name ? `<span class="badge-neutral">${esc(w.version_name)}</span>` : ''}
+                  ${w.backup_count > 0 ? `<span class="badge-info">${w.backup_count} 份备份</span>` : ''}
+                </div>
+                <div class="row" style="gap:8px;flex-wrap:wrap;font-size:11.5px;color:var(--t3)">
+                  <span>${esc(w.difficulty)} · 第 ${w.day_count} 天 · ${w.size_mb.toFixed(1)} MB · ${esc(w.last_played_label)}</span>
+                  ${w.seed ? `<button class="seed-chip" data-act="copy-text" data-text="${esc(w.seed)}" data-label="已复制世界种子 ${esc(w.seed)}" title="点击复制世界种子">种子 ${esc(trunc(w.seed, 16))}</button>` : ''}
+                </div>
+              </div>
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;font-size:11.5px" data-act="backup-world" data-val="${esc(w.folder_name)}" ${busy ? 'disabled' : ''}>${icon('archive', 12)} ${busy ? '打包中...' : '备份 ZIP'}</button>
+                <button class="btn-ghost btn-sm" data-act="inspect-world-nbt" data-path="${esc(w.path)}" title="在实验室 NBT 浏览器查看 level.dat">${icon('database', 12)} NBT</button>
+                <button class="btn-ghost btn-sm" data-act="open-path" data-path="${esc(w.path)}" title="打开存档目录">${icon('folder', 12)}</button>
+                <button class="btn-danger btn-sm" data-act="del-content" data-path="${esc(w.path)}">删除</button>
+              </div>
+            </div>`;
+          }).join('')
+        : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">该实例还没有单人存档。进入游戏创建世界后，这里会显示封面、种子、天数并支持一键 ZIP 备份与还原。</div>`;
+
+      const backupBox = backups.length ? `
+        <div class="inset-card col" style="padding:13px 15px;gap:8px;margin-top:4px">
+          <div class="row-between">
+            <div class="row" style="gap:6px"><span style="color:var(--accent);display:flex">${icon('archive', 14)}</span><b style="font-size:13px">存档 ZIP 备份历史 (${backups.length})</b></div>
+            <span style="font-size:11px;color:var(--t3)">还原前会自动将当前存档移入回收站，安全防误删</span>
+          </div>
+          <div class="col" style="gap:6px;max-height:220px;overflow-y:auto">
+            ${backups.map((b) => `<div class="row-between" style="padding:7px 10px;border-radius:10px;background:var(--glass-card);border:1px solid var(--glass-border)">
+              <div class="flex-1 truncate">
+                <div class="truncate" style="font-size:12.5px;font-weight:600">${esc(b.world_name)} <span style="font-weight:400;color:var(--t3)">· ${esc(b.file_name)}</span></div>
+                <div style="font-size:11px;color:var(--t3)">${b.size_kb >= 1024 ? `${(b.size_kb / 1024).toFixed(1)} MB` : `${b.size_kb} KB`} · ${esc(b.created_label)}</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn-ghost btn-sm active" data-act="restore-world-backup" data-path="${esc(b.path)}" data-val="${esc(b.world_name)}">一键还原</button>
+                <button class="btn-danger btn-sm" data-act="del-world-backup" data-path="${esc(b.path)}">删除</button>
+              </div>
+            </div>`).join('')}
+          </div>
+        </div>` : '';
+      itemsHtml = `${worldCards}${backupBox}`;
+    } else if (sub === 'screenshots') {
+      const shots = S.vsScreenshots || [];
+      itemsHtml = shots.length
+        ? `<div class="shot-grid">${shots.map((sh) => `
+            <div class="shot-card">
+              <button class="shot-thumb-wrap" data-act="preview-screenshot" data-path="${esc(sh.path)}" data-name="${esc(sh.file_name)}" data-meta="${sh.width}×${sh.height} · ${sh.size_kb} KB · ${esc(sh.taken_label)}">
+                <img src="${sh.thumb_data_url}" alt="${esc(sh.file_name)}" loading="lazy" />
+                <span class="shot-res-pill">${sh.width}×${sh.height}</span>
+              </button>
+              <div class="shot-meta">
+                <div class="flex-1 truncate">
+                  <div class="truncate" style="font-size:12px;font-weight:600;color:var(--t1)">${esc(sh.file_name)}</div>
+                  <div style="font-size:10.5px;color:var(--t3)">${esc(sh.taken_label)} · ${sh.size_kb} KB</div>
+                </div>
+                <div class="row" style="gap:4px">
+                  <button class="chrome-btn" style="width:26px;height:26px" data-act="copy-screenshot" data-path="${esc(sh.path)}" title="复制图片到剪贴板">${icon('copy', 12)}</button>
+                  <button class="chrome-btn" style="width:26px;height:26px" data-act="open-path" data-path="${esc(sh.path)}" title="系统打开">${icon('external', 12)}</button>
+                  <button class="chrome-btn" style="width:26px;height:26px;color:var(--danger)" data-act="del-content" data-path="${esc(sh.path)}" title="移入回收站">${icon('trash', 12)}</button>
+                </div>
+              </div>
+            </div>`).join('')}</div>`
+        : `<div class="glass-card col" style="padding:36px 24px;align-items:center;text-align:center;gap:8px;color:var(--t3)">
+             <div style="color:var(--accent)">${icon('image', 28)}</div>
+             <div style="font-size:14.5px;font-weight:700;color:var(--t1)">暂无游戏截图</div>
+             <div style="font-size:12px">在游戏里按 F2 截图后，这里会自动生成高清照片墙，支持大图预览和一键复制到剪贴板。</div>
+           </div>`;
+    } else {
+      itemsHtml = S.vsGenericContent.length
         ? S.vsGenericContent.map((it) => `
             <div class="glass-card-sm specular-card row" style="padding:11px 14px;gap:10px">
               <div class="flex-1 truncate">
@@ -238,7 +347,8 @@ export function renderVsTabBody(S) {
               ${(sub === 'resourcepacks' || sub === 'shaderpacks') ? `<button class="btn-ghost btn-sm ${!it.disabled ? 'active' : ''}" data-act="toggle-content" data-path="${esc(it.path)}">${it.disabled ? '启用' : '禁用'}</button>` : ''}
               <button class="btn-danger btn-sm" data-act="del-content" data-path="${esc(it.path)}">删除</button>
             </div>`).join('')
-        : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">该目录目前为空。</div>`);
+        : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">该目录目前为空。</div>`;
+    }
 
     return `<div class="col" style="gap:12px">
       <div class="vs-sub-scroll">
@@ -253,6 +363,7 @@ export function renderVsTabBody(S) {
           ${sub === 'mods' && S.mods.length ? `<div class="search-box sm pill" style="width:190px"><span style="color:var(--t3);display:flex">${icon('search', 13)}</span><input placeholder="搜索模组…" value="${esc(S.vsModSearch || '')}" data-bind="vsModSearch" /></div>` : ''}
         </div>
         <div class="row" style="flex-wrap:wrap">
+          ${sub === 'mods' ? `<button class="btn-ghost" data-act="audit-mods" ${S.vsModAuditing ? 'disabled' : ''}>${icon('shield', 13)} ${S.vsModAuditing ? '体检中...' : '冲突体检'}</button>` : ''}
           ${sub === 'mods' ? `<button class="btn-ghost" data-act="check-mod-updates" ${S.modUpdating ? 'disabled' : ''}>${icon('refresh', 13)} ${S.modUpdating ? '检查更新中...' : '检查 Mod 更新'}</button>` : ''}
           <button class="btn-ghost" data-act="open-active-folder">${icon('folder', 13)} 打开文件夹</button>
           <button class="btn-ghost" data-act="refresh-vs-content">${icon('refresh', 13)} 刷新</button>
@@ -618,24 +729,35 @@ export function renderDefaultRightDrawer(S) {
 
     <div>
       <div class="rd-section-title">
-        <span>服务器直连</span>
+        <div class="row" style="gap:6px">
+          <span>服务器直连</span>
+          <button class="btn-ghost" style="padding:1px 7px;font-size:10px;border-radius:999px;min-height:20px" data-act="open-servers-modal" title="打开多服监控台 &amp; 导入 servers.dat">${icon('server', 10)} 多服${(S.cfg.favorite_servers || []).length ? ` (${S.cfg.favorite_servers.length})` : ''}</button>
+        </div>
         <span class="row" style="gap:5px;font-weight:500;font-size:11px;color:var(--t3)">
           <span style="width:6px;height:6px;border-radius:50%;background:${pingDotColor};display:inline-block"></span>
           ${esc(pingMsText)}
         </span>
       </div>
       <div class="glass-card-sm specular-card col" style="padding:11px;gap:8px">
-        <div class="row" style="gap:6px">
+        <div class="row" style="gap:5px">
           <input class="glass-input flex-1" style="padding:6px 9px;font-size:12px;border-radius:10px" placeholder="如 mc.hypixel.net" value="${esc(S.cfg.server_address)}" data-bind="server_address" data-enter="ping-server" />
-          <button class="btn-ghost" style="padding:6px 11px;font-size:11.5px;border-radius:10px" data-act="ping-server">${S.pingingServer ? '...' : '探测'}</button>
+          <button class="btn-ghost" style="padding:6px 9px;font-size:11.5px;border-radius:10px" data-act="ping-server">${S.pingingServer ? '...' : '探测'}</button>
+          <button class="btn-ghost" style="padding:6px 7px;border-radius:10px;color:${(S.cfg.favorite_servers || []).some((s) => s.address.toLowerCase() === (S.cfg.server_address || '').trim().toLowerCase()) ? 'var(--warning)' : 'var(--t3)'}" data-act="toggle-fav-server" title="收藏 / 取消收藏当前服务器">${icon('star', 13, '', (S.cfg.favorite_servers || []).some((s) => s.address.toLowerCase() === (S.cfg.server_address || '').trim().toLowerCase()) ? 'currentColor' : 'none')}</button>
         </div>
-        <div class="row-between">
+        <div class="row-between" style="gap:8px">
+          ${st?.favicon_data_url ? `<img src="${st.favicon_data_url}" alt="icon" style="width:28px;height:28px;border-radius:7px;image-rendering:pixelated;flex-shrink:0;border:1px solid var(--glass-border)" />` : ''}
           <div class="flex-1 truncate">
             <div style="font-size:12.5px;font-weight:700">${esc(srvTop)}</div>
-            <div class="truncate" style="font-size:10.5px;color:var(--t3)">${esc(srvSub)}</div>
+            <div class="truncate" style="font-size:10.5px;color:var(--t3)">${esc(st?.online && st.motd ? trunc(st.motd, 22) : srvSub)}</div>
           </div>
           <button class="btn-primary" style="padding:6px 14px;font-size:12px" data-act="launch-server">直连</button>
         </div>
+        ${(S.cfg.favorite_servers || []).length ? `<div class="col" style="gap:4px;padding-top:4px;border-top:1px solid var(--divider)">
+          ${S.cfg.favorite_servers.slice(0, 3).map((fs) => `<button class="server-fav-chip" data-act="pick-fav-server" data-val="${esc(fs.address)}">
+            <span class="truncate" style="font-weight:600">${esc(fs.name)}</span>
+            <span class="mono truncate" style="font-size:10px;color:var(--t3);max-width:110px">${esc(fs.address)}</span>
+          </button>`).join('')}
+        </div>` : ''}
       </div>
     </div>
 
