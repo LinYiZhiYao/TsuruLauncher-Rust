@@ -64,7 +64,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![信息主页](docs/screenshots/dashboard-dark.png)
 
-**版本设置（美西螈风格 6 栏侧边栏）** — 通用 / 安装 / 内容与 Mod / 游戏窗口 / Java 及内存 / 启动准备六大独立模块，内置双色内存可视化条、更新渠道双轴芯片、实例克隆、桌面快捷方式与 `.mrpack` 导出
+**版本设置（美西螈风格 7 栏侧边栏）** — 通用 / 安装 / 内容与 Mod（含冲突体检 + 二分排查 + 存档 ZIP 备份 + 截图画廊） / **游戏优化（`options.txt` + Sodium + 超限夜视）** / 游戏窗口 / Java 及内存 / 启动准备七大独立模块
 
 ![版本设置](docs/screenshots/version-settings.png)
 
@@ -80,7 +80,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![皮肤选择器](docs/screenshots/skin.png)
 
-**实验室** — 9 大本地离线工具（崩溃日志分析、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考、**纯 Rust Minecraft NBT 结构浏览器**）
+**实验室** — 10 大本地离线与联机工具（崩溃日志分析、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考、**纯 Rust NBT 结构浏览器**、**EasyTier 免管理员 P2P 联机房间**）
 
 ![实验室](docs/screenshots/lab.png)
 
@@ -179,7 +179,10 @@ TsuruLauncher-Rust/
 - **50 项前后端实测 Bug 彻底清零**：
   - **Rust 后端**：补齐 Quilt / NeoForge 完整加载器安装与 Forge / OptiFine CLI 自动安装；修复 Forge 1.17+ `--add-opens` 参数去重崩溃、MC ≤ 1.12.2 重复参数与 `--server/--port` 直连、Java 21~23 分代 ZGC 版本判断、`assets/objects` 24 路并发拉取与库 SHA-1 校验、3000 行滑动窗口防卡死日志流与 GBK 防崩；`ShellExecuteW` 原生打开链接修复微软 OAuth `&` 截断；PowerShell 对话框全量 UTF-8 修复中文路径乱码；`.mrpack` 导入导出 Zip Slip 严格拦截与加载器依赖写入；128×128 高清皮肤缩略图 UV 缩放；Modrinth `/versions?ids` 批量拉取最新 40 版本提速 30 倍（根治 MCIM 大项目详情超时空白）与完整 CurseForge 详情页支持；Mojang / BMCLAPI 版本清单双源并发竞速 + 磁盘离线缓存；版本目录 `WalkDir` 深度扩容至 6 层自动发现官方内置 Java 运行时。
   - **前端全页面**：修复 Modrinth 一键安装 `primary_file_url`、崩溃日志 `explanation`/`fix_hint`、NCRE 620 题统计/真题筛选/Fisher-Yates 真乱序/自动判题、最近世界存档字段、AI 工具本地版本号、模组大小与版本显示、版本设置真正按实例独立持久化、下载失败任务真实重试、安装进度与后台配置实时事件同步、弹窗缩放态 FLIP 滑块像素级对齐、滚轮惯性与拖动滚动条冲突。
-- **5 大重磅进阶功能扩展**：
+- **8 大重磅旗舰进阶功能**：
+  - **Mod 二分排查助手（Binary Search Bisect）**：整合包一启就崩时，状态持久化至 `tsuru_bisect.json`，自动将启用 Mod 折半禁用/恢复，每轮仅需点「正常 / 崩溃」，6 轮即可从 60+ 模组精准锁定问题 Mod 并自动恢复其余全部模组。
+  - **游戏设置可视化调优（`options.txt` + `optionsof.txt` + Sodium）**：版本设置新增「游戏优化」独立分栏，免进游戏直接可视化调校渲染/模拟距离、帧率上限、画质、粒子、语言、FOV、**Gamma 超限夜视 1000%**、Sodium 剔除管线与 4 套一键预设（无损回写不丢未知键）。
+  - **EasyTier 免管理员 P2P 联机房间**：一键下载内嵌 EasyTier 核心，采用 `--no-tun` 子网代理 + 端口转发（零 UAC、免装虚拟网卡），房主端自动嗅探 Minecraft 局域网开放端口（UDP `224.0.2.60:4445`）并生成紧凑 `TSURU-...` 邀请码；访客端自动在本地重广播到游戏「多人游戏 → 局域网世界」并支持一键直连进房与实时 P2P/中继延迟监控。
   - **Mod 冲突体检与前置勾选**：离线解析 Fabric / Quilt / Forge / NeoForge 模组清单，一键体检重复 ID、加载器不兼容、显式 `breaks` 冲突与缺失前置（一键禁用冲突副本或直跳资源站补装）；资源安装弹窗新增批量解析前置依赖勾选清单（自动标注已安装状态）。
   - **存档富信息 + 一键 ZIP 备份还原 + 截图画廊**：纯 Rust 零外部依赖 NBT 解析器直接读取 `level.dat` 呈现世界图标、模式、难度、天数、版本与一键复制种子，支持跳过 `session.lock` 热备份 ZIP 与防误删回收站还原；游戏截图 3 列高清照片墙支持大图灯箱预览与一键复制图片到 Windows 剪贴板。
   - **多服务器监控台 & `servers.dat` 一键导入**：右侧栏新增服务器收藏与快捷切换，支持并发探测全列表 MOTD / 图标 / 延迟 / 在线人数，直接读取游戏 `servers.dat` 同步多人服。

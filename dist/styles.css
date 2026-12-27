@@ -2665,6 +2665,100 @@ body.monochrome:not(.mode-light) .ios-switch.on::after {
   transition: width 220ms var(--ease-out);
 }
 
+/* ── V1.4 Flagship: Mod Bisect, Game Options Tuning & EasyTier P2P Room ── */
+.bisect-card {
+  border-radius: 16px;
+  padding: 15px 17px;
+  background: color-mix(in srgb, var(--accent) 7%, var(--glass-subtle));
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--glass-border));
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+.bisect-card.found {
+  background: color-mix(in srgb, var(--success) 9%, var(--glass-subtle));
+  border-color: color-mix(in srgb, var(--success) 42%, var(--glass-border));
+}
+.bisect-stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.bisect-stat {
+  padding: 9px 11px;
+  border-radius: 11px;
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+}
+.bisect-stat .lbl { font-size: 11px; color: var(--t3); }
+.bisect-stat .val { font-size: 16px; font-weight: 800; color: var(--t1); margin-top: 2px; font-family: var(--font-mono); }
+
+.opt-preset-bar {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.opt-preset-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 13px;
+  border-radius: 13px;
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  cursor: pointer;
+  text-align: left;
+  transition: transform 150ms var(--ease-out), border-color 160ms var(--ease-out), background 160ms var(--ease-out);
+}
+.opt-preset-btn:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, var(--glass-card));
+}
+
+.p2p-hero {
+  border-radius: 18px;
+  padding: 18px 20px;
+  background: var(--glass-card);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--card-shadow);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.p2p-invite-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--glass-subtle));
+  border: 1px dashed color-mix(in srgb, var(--accent) 45%, transparent);
+}
+.p2p-code {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: all;
+}
+.p2p-peer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+}
+
 /* Utility Flex Helpers */
 .row { display: flex; align-items: center; gap: 8px; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

@@ -335,9 +335,8 @@ export function playContentCrossfade(container, newHtml, opts = {}) {
   }
 }
 
-// ── 5. Staggered Items In (Exact ResourcesPage.xaml.cs:434 & PageTransition.cs:744) ──
-// First N items (max 8): 40ms step, capped 200ms, 220ms ease, translateY(-8px -> 0) + opacity 0->1
-export function playStagger(container, { selector = null, maxItems = 8, stepMs = 40, capMs = 200, itemMs = 220, offsetY = -8 } = {}) {
+// ── 5. Staggered Items In (Snappy, Uniform Order — Never Skips 9th Card!) ──
+export function playStagger(container, { selector = null, maxItems = 16, stepMs = 22, capMs = 132, itemMs = 185, offsetY = 10 } = {}) {
   if (!container) return;
   const nodes = selector ? Array.from(container.querySelectorAll(selector)) : Array.from(container.children);
   const limit = Math.min(maxItems, nodes.length);
@@ -348,10 +347,10 @@ export function playStagger(container, { selector = null, maxItems = 8, stepMs =
     el.getAnimations().forEach((a) => a.cancel());
     el.animate(
       [
-        { opacity: 0, transform: `translateY(${offsetY}px)` },
-        { opacity: 1, transform: 'translateY(0px)' },
+        { opacity: 0.01, transform: `translateY(${offsetY}px) scale(0.988)` },
+        { opacity: 1, transform: 'translateY(0px) scale(1)' },
       ],
-      { duration: itemMs, delay, easing: EASE_STD, fill: 'backwards' }
+      { duration: itemMs, delay, easing: EASE_OUT, fill: 'backwards' }
     );
   }
 }

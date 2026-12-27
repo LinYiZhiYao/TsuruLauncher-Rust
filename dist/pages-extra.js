@@ -205,6 +205,43 @@ export function renderVsTabBody(S) {
     );
     let itemsHtml = '';
     if (sub === 'mods') {
+      const bisect = S.vsBisect;
+      const bisectHtml = bisect ? (() => {
+        const isFound = bisect.status === 'found';
+        const remEst = bisect.suspects?.length > 1 ? Math.ceil(Math.log2(bisect.suspects.length)) : 0;
+        return `<div class="bisect-card ${isFound ? 'found' : ''}" style="margin-bottom:4px">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:8px">
+              <span style="color:${isFound ? 'var(--success)' : 'var(--accent)'};display:flex">${icon('gitBranch', 17)}</span>
+              <div>
+                <div style="font-size:13.5px;font-weight:700">${isFound ? `已精准锁定问题模组：${esc(bisect.culprit || '')}` : `Mod 二分排查进行中 · 第 ${bisect.round} 轮（预计还需 ${remEst} 轮）`}</div>
+                <div style="font-size:11.5px;color:var(--t3)">${isFound ? '已自动保持该模组禁用，其余所有原本启用的模组已全部恢复启用。' : '点击「启动本轮测试」运行游戏，然后根据结果点「本轮正常」或「本轮崩溃」。'}</div>
+              </div>
+            </div>
+            <span class="${isFound ? 'badge-accent' : 'badge-info'}">${isFound ? '定位完成' : `剩余怀疑 ${bisect.suspects.length} 个`}</span>
+          </div>
+          <div class="bisect-stats">
+            <div class="bisect-stat"><div class="lbl">本轮启用测试</div><div class="val">${bisect.testing_half.length}</div></div>
+            <div class="bisect-stat"><div class="lbl">本轮暂禁对照</div><div class="val">${bisect.parked_half.length}</div></div>
+            <div class="bisect-stat"><div class="lbl">已排除安全模组</div><div class="val">${bisect.cleared.length}</div></div>
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:7px">
+            ${isFound ? `
+              <button class="btn-primary btn-sm" style="min-height:32px;padding:0 14px;border-radius:999px" data-act="bisect-finish">${icon('check', 13)} 保持禁用并完成排查</button>
+              <button class="btn-ghost btn-sm" data-act="bisect-abort">全量恢复原状</button>
+            ` : `
+              <button class="btn-primary btn-sm" style="min-height:32px;padding:0 14px;border-radius:999px" data-act="launch-selected">${icon('play', 12)} 启动本轮测试</button>
+              <button class="btn-ghost btn-sm active" data-act="bisect-step" data-val="0">${icon('check', 13)} 本轮正常（排查另一半）</button>
+              <button class="btn-danger btn-sm" data-act="bisect-step" data-val="1">${icon('bug', 13)} 本轮崩溃（缩小本半）</button>
+              <button class="btn-ghost btn-sm" data-act="bisect-abort">中止并恢复原状</button>
+            `}
+          </div>
+          ${(bisect.history || []).length ? `<div style="font-size:11px;color:var(--t3);line-height:1.55;max-height:76px;overflow-y:auto;padding-top:4px;border-top:1px solid var(--divider)">
+            ${bisect.history.map((h) => `<div>• ${esc(h)}</div>`).join('')}
+          </div>` : ''}
+        </div>`;
+      })() : '';
+
       const audit = S.vsModAudit;
       const auditHtml = audit ? (() => {
         const cls = audit.error_count > 0 ? 'has-err' : (audit.warn_count > 0 ? 'has-warn' : 'ok');
@@ -255,7 +292,7 @@ export function renderVsTabBody(S) {
              <div style="font-size:12px;color:var(--t3)">${S.mods.length ? '试试清空搜索关键词。' : '点右上角「添加内容」直接去资源站找，或把 .jar 拖进窗口即可安装。'}</div>
              ${!S.mods.length ? `<button class="btn-primary" style="margin-top:4px;padding:8px 18px" data-act="nav" data-page="resources">${icon('plus', 14)} 去资源站挑选模组</button>` : ''}
            </div>`;
-      itemsHtml = `${auditHtml}${modCards}`;
+      itemsHtml = `${bisectHtml}${auditHtml}${modCards}`;
     } else if (sub === 'worlds') {
       const worlds = S.vsRichWorlds || [];
       const backups = S.vsWorldBackups || [];
@@ -363,6 +400,7 @@ export function renderVsTabBody(S) {
           ${sub === 'mods' && S.mods.length ? `<div class="search-box sm pill" style="width:190px"><span style="color:var(--t3);display:flex">${icon('search', 13)}</span><input placeholder="搜索模组…" value="${esc(S.vsModSearch || '')}" data-bind="vsModSearch" /></div>` : ''}
         </div>
         <div class="row" style="flex-wrap:wrap">
+          ${sub === 'mods' && !S.vsBisect ? `<button class="btn-ghost" data-act="bisect-start" title="整合包一启就崩？二分法 O(log N) 精准定位崩溃 Mod">${icon('gitBranch', 13)} 二分排查</button>` : ''}
           ${sub === 'mods' ? `<button class="btn-ghost" data-act="audit-mods" ${S.vsModAuditing ? 'disabled' : ''}>${icon('shield', 13)} ${S.vsModAuditing ? '体检中...' : '冲突体检'}</button>` : ''}
           ${sub === 'mods' ? `<button class="btn-ghost" data-act="check-mod-updates" ${S.modUpdating ? 'disabled' : ''}>${icon('refresh', 13)} ${S.modUpdating ? '检查更新中...' : '检查 Mod 更新'}</button>` : ''}
           <button class="btn-ghost" data-act="open-active-folder">${icon('folder', 13)} 打开文件夹</button>
@@ -371,6 +409,142 @@ export function renderVsTabBody(S) {
         </div>
       </div>
       <div class="col" style="gap:8px" id="vs-mods-list-slot" data-stagger-host>${itemsHtml}</div>
+    </div>`;
+  }
+
+  if (tab === 'options') {
+    const o = S.vsGameOptions;
+    if (!o) {
+      return `<div class="glass-card" style="padding:36px;text-align:center;color:var(--t3)">正在读取实例的 options.txt / Sodium 配置…</div>`;
+    }
+    const fpsTxt = o.max_fps >= 260 ? '无限制' : `${o.max_fps} FPS`;
+    const gammaPct = Math.round((o.gamma || 0) * 100);
+    const fullbright = gammaPct >= 500;
+    return `<div class="col" style="gap:15px">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div>
+          <div style="font-size:16px;font-weight:700">游戏设置可视化调优</div>
+          <div style="font-size:11.5px;color:var(--t3);margin-top:2px">${o.options_exists ? `已读取 ${esc(maskPath(o.options_path, S.cfg.privacy_mode))}` : '尚未生成 options.txt，保存后将自动为该实例预创建配置'}</div>
+        </div>
+        <div class="row" style="gap:7px">
+          <button class="btn-ghost btn-sm" data-act="reload-game-options">${icon('refresh', 12)} 重新读取</button>
+          <button class="btn-primary" style="padding:7px 16px;font-size:12.5px" data-act="save-game-options">${icon('check', 13)} 保存到游戏配置</button>
+        </div>
+      </div>
+
+      <!-- One-click presets -->
+      <div class="opt-preset-bar">
+        <button class="opt-preset-btn" data-act="apply-opt-preset" data-val="esports">
+          <b style="font-size:13px;color:var(--accent)">极致高帧电竞</b>
+          <span style="font-size:11px;color:var(--t3)">8 区块 · 流畅 · 无限帧 · 关垂直同步</span>
+        </button>
+        <button class="opt-preset-btn" data-act="apply-opt-preset" data-val="balanced">
+          <b style="font-size:13px;color:var(--t1)">均衡推荐预设</b>
+          <span style="font-size:11px;color:var(--t3)">12 区块 · 华丽 · 144 FPS · 简体中文</span>
+        </button>
+        <button class="opt-preset-btn" data-act="apply-opt-preset" data-val="ultra">
+          <b style="font-size:13px;color:var(--t1)">高清视距画质</b>
+          <span style="font-size:11px;color:var(--t3)">20 区块 · 极佳 · 全粒子 · 华丽云</span>
+        </button>
+        <button class="opt-preset-btn" data-act="apply-opt-preset" data-val="fullbright" style="${fullbright ? 'border-color:var(--accent);background:var(--accent-soft)' : ''}">
+          <b style="font-size:13px;color:${fullbright ? 'var(--accent)' : 'var(--t1)'}">${fullbright ? '超限夜视已开启' : '一键超限夜视'}</b>
+          <span style="font-size:11px;color:var(--t3)">Gamma 1000% · 矿洞/黑夜全亮</span>
+        </button>
+      </div>
+
+      <!-- 1. Core Render & FPS -->
+      <div class="settings-group-card">
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div class="row-between"><span style="font-weight:600">渲染距离 (Render Distance)</span><b class="mono" id="opt-rd-val">${o.render_distance} 区块</b></div>
+          <input type="range" class="glass-slider" min="2" max="32" step="1" value="${o.render_distance}" style="--pct:${sliderPct(o.render_distance, 2, 32)}" data-slider="opt_render_distance" />
+        </div>
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div class="row-between"><span style="font-weight:600">模拟距离 (Simulation Distance)</span><b class="mono" id="opt-sd-val">${o.simulation_distance} 区块</b></div>
+          <input type="range" class="glass-slider" min="5" max="32" step="1" value="${o.simulation_distance}" style="--pct:${sliderPct(o.simulation_distance, 5, 32)}" data-slider="opt_simulation_distance" />
+        </div>
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div class="row-between"><span style="font-weight:600">最大帧率上限 (Max FPS)</span><b class="mono" id="opt-fps-val">${fpsTxt}</b></div>
+          <input type="range" class="glass-slider" min="30" max="260" step="10" value="${Math.min(260, Math.max(30, o.max_fps || 120))}" style="--pct:${sliderPct(Math.min(260, Math.max(30, o.max_fps || 120)), 30, 260)}" data-slider="opt_max_fps" />
+        </div>
+        <div class="settings-row row-between"><span style="font-weight:600">垂直同步 (VSync)</span><button class="ios-switch ${o.enable_vsync ? 'on' : ''}" data-act="toggle-opt-bool" data-key="enable_vsync"></button></div>
+        <div class="settings-row row-between" style="flex-wrap:wrap;gap:8px">
+          <span style="font-weight:600">画质等级</span>
+          <div class="seg-control" data-seg="opt-gfx">
+            <div class="seg-thumb"></div>
+            ${[[0, '流畅'], [1, '华丽'], [2, '极佳']].map(([k, l]) => `<button class="seg-btn ${o.graphics_mode === k ? 'active' : ''}" data-act="set-opt-val" data-key="graphics_mode" data-val="${k}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="settings-row row-between" style="flex-wrap:wrap;gap:8px">
+          <span style="font-weight:600">粒子效果</span>
+          <div class="seg-control" data-seg="opt-part">
+            <div class="seg-thumb"></div>
+            ${[[0, '全部'], [1, '减少'], [2, '最少']].map(([k, l]) => `<button class="seg-btn ${o.particles === k ? 'active' : ''}" data-act="set-opt-val" data-key="particles" data-val="${k}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="settings-row row-between" style="flex-wrap:wrap;gap:8px">
+          <span style="font-weight:600">云朵渲染</span>
+          <div class="seg-control" data-seg="opt-clouds">
+            <div class="seg-thumb"></div>
+            ${[['true', '华丽'], ['fast', '流畅'], ['false', '关闭']].map(([k, l]) => `<button class="seg-btn ${o.render_clouds === k ? 'active' : ''}" data-act="set-opt-val" data-key="render_clouds" data-val="${k}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="settings-row row-between"><span style="font-weight:600">实体阴影</span><button class="ios-switch ${o.entity_shadows ? 'on' : ''}" data-act="toggle-opt-bool" data-key="entity_shadows"></button></div>
+      </div>
+
+      <!-- 2. Gamma, FOV, Language & Controls -->
+      <div class="settings-group-card">
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div class="row-between">
+            <div class="row" style="gap:7px"><span style="font-weight:600">画面亮度 (Gamma)</span>${fullbright ? '<span class="badge-accent">超限夜视</span>' : ''}</div>
+            <b class="mono" id="opt-gamma-val">${gammaPct}%</b>
+          </div>
+          <input type="range" class="glass-slider" min="0" max="1000" step="25" value="${Math.min(1000, gammaPct)}" style="--pct:${sliderPct(Math.min(1000, gammaPct), 0, 1000)}" data-slider="opt_gamma_pct" />
+        </div>
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div class="row-between"><span style="font-weight:600">视场角 (FOV)</span><b class="mono" id="opt-fov-val">${o.fov_degrees}°</b></div>
+          <input type="range" class="glass-slider" min="30" max="110" step="1" value="${o.fov_degrees}" style="--pct:${sliderPct(o.fov_degrees, 30, 110)}" data-slider="opt_fov_degrees" />
+        </div>
+        <div class="settings-row row-between" style="flex-wrap:wrap;gap:8px">
+          <span style="font-weight:600">游戏语言</span>
+          <div class="seg-control" data-seg="opt-lang">
+            <div class="seg-thumb"></div>
+            ${[['zh_cn', '简体中文'], ['zh_tw', '繁體中文'], ['en_us', 'English'], ['ja_jp', '日本語']].map(([k, l]) => `<button class="seg-btn ${o.lang === k ? 'active' : ''}" data-act="set-opt-val" data-key="lang" data-val="${k}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="settings-row row-between" style="flex-wrap:wrap;gap:8px">
+          <span style="font-weight:600">界面缩放 (GUI Scale)</span>
+          <div class="seg-control" data-seg="opt-gui">
+            <div class="seg-thumb"></div>
+            ${[[0, '自动'], [1, '1x'], [2, '2x'], [3, '3x'], [4, '4x']].map(([k, l]) => `<button class="seg-btn ${o.gui_scale === k ? 'active' : ''}" data-act="set-opt-val" data-key="gui_scale" data-val="${k}">${l}</button>`).join('')}
+          </div>
+        </div>
+        <div class="settings-row row-between"><span style="font-weight:600">视角摇晃 (View Bobbing)</span><button class="ios-switch ${o.bob_view ? 'on' : ''}" data-act="toggle-opt-bool" data-key="bob_view"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">原始鼠标输入 (Raw Input)</span><button class="ios-switch ${o.raw_mouse_input ? 'on' : ''}" data-act="toggle-opt-bool" data-key="raw_mouse_input"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">切出窗口自动暂停</span><button class="ios-switch ${o.pause_on_lost_focus ? 'on' : ''}" data-act="toggle-opt-bool" data-key="pause_on_lost_focus"></button></div>
+      </div>
+
+      <!-- 3. Sodium Optimization Section -->
+      <div class="settings-group-card">
+        <div class="settings-row row-between">
+          <div>
+            <div class="row" style="gap:7px"><b style="font-size:14px">Sodium 渲染器专项优化</b><span class="${o.has_sodium ? 'badge-accent' : 'badge-neutral'}">${o.has_sodium ? '已检测到 sodium-options.json' : '可一键预写'}</span></div>
+            <div style="font-size:11.5px;color:var(--t3);margin-top:2px">直接读写 config/sodium-options.json 性能剔除管线</div>
+          </div>
+          <button class="btn-ghost btn-sm" data-act="save-game-options" data-val="sodium">写入 Sodium 配置</button>
+        </div>
+        <div class="settings-row row-between"><span style="font-weight:600">方块背面剔除 (Block Face Culling)</span><button class="ios-switch ${o.sodium_block_face_culling ? 'on' : ''}" data-act="toggle-opt-bool" data-key="sodium_block_face_culling"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">迷雾剔除优化 (Fog Occlusion)</span><button class="ios-switch ${o.sodium_fog_occlusion ? 'on' : ''}" data-act="toggle-opt-bool" data-key="sodium_fog_occlusion"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">视野外实体剔除 (Entity Culling)</span><button class="ios-switch ${o.sodium_entity_culling ? 'on' : ''}" data-act="toggle-opt-bool" data-key="sodium_entity_culling"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">仅更新可见动态材质</span><button class="ios-switch ${o.sodium_animate_visible_only ? 'on' : ''}" data-act="toggle-opt-bool" data-key="sodium_animate_visible_only"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">延迟区块更新防掉帧</span><button class="ios-switch ${o.sodium_always_defer_chunk ? 'on' : ''}" data-act="toggle-opt-bool" data-key="sodium_always_defer_chunk"></button></div>
+      </div>
+
+      ${o.has_optifine ? `<div class="settings-group-card">
+        <div class="settings-row"><b style="font-size:14px">OptiFine 专项设置 (optionsof.txt)</b></div>
+        <div class="settings-row row-between"><span style="font-weight:600">快速渲染 (Fast Render)</span><button class="ios-switch ${o.of_fast_render ? 'on' : ''}" data-act="toggle-opt-bool" data-key="of_fast_render"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">快速数学 (Fast Math)</span><button class="ios-switch ${o.of_fast_math ? 'on' : ''}" data-act="toggle-opt-bool" data-key="of_fast_math"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">平滑帧率 (Smooth FPS)</span><button class="ios-switch ${o.of_smooth_fps ? 'on' : ''}" data-act="toggle-opt-bool" data-key="of_smooth_fps"></button></div>
+      </div>` : ''}
     </div>`;
   }
 
@@ -538,6 +712,7 @@ export function renderVersionSettings(S) {
     ['general', '通用', 'home'],
     ['install', '安装', 'wrench'],
     ['mods', '内容与 Mod', 'resources'],
+    ['options', '游戏优化', 'sliders'],
     ['window', '游戏窗口', 'window'],
     ['javaram', 'Java 及内存', 'cpu'],
     ['launch', '启动准备', 'terminal'],
@@ -729,9 +904,10 @@ export function renderDefaultRightDrawer(S) {
 
     <div>
       <div class="rd-section-title">
-        <div class="row" style="gap:6px">
+        <div class="row" style="gap:5px">
           <span>服务器直连</span>
           <button class="btn-ghost" style="padding:1px 7px;font-size:10px;border-radius:999px;min-height:20px" data-act="open-servers-modal" title="打开多服监控台 &amp; 导入 servers.dat">${icon('server', 10)} 多服${(S.cfg.favorite_servers || []).length ? ` (${S.cfg.favorite_servers.length})` : ''}</button>
+          <button class="btn-ghost" style="padding:1px 7px;font-size:10px;border-radius:999px;min-height:20px;${S.p2pStatus?.running ? 'color:var(--accent);border-color:var(--accent)' : ''}" data-act="open-p2p-lab" title="打开 EasyTier 免管理员 P2P 联机房间">${icon('radio', 10)} ${S.p2pStatus?.running ? '联机中' : 'P2P'}</button>
         </div>
         <span class="row" style="gap:5px;font-weight:500;font-size:11px;color:var(--t3)">
           <span style="width:6px;height:6px;border-radius:50%;background:${pingDotColor};display:inline-block"></span>

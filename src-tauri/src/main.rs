@@ -86,8 +86,15 @@ fn main() {
     tauri::Builder::default()
         .manage(state)
         .on_window_event(|window, event| {
-            if let WindowEvent::DragDrop(ev) = event {
-                match ev {
+            match event {
+                WindowEvent::Destroyed => {
+                    if let Some(st) = window.try_state::<AppState>() {
+                        if let Ok(mut g) = st.p2p.lock() {
+                            g.stop();
+                        }
+                    }
+                }
+                WindowEvent::DragDrop(ev) => match ev {
                     DragDropEvent::Enter { paths, .. } => {
                         let first = paths
                             .first()
@@ -108,7 +115,8 @@ fn main() {
                         let _ = window.emit("file-drop-paths", strs);
                     }
                     _ => {}
-                }
+                },
+                _ => {}
             }
         })
         .setup(|app| {
@@ -231,6 +239,19 @@ fn main() {
             commands::import_servers_dat_cmd,
             commands::inspect_nbt_file_cmd,
             commands::download_and_apply_update_cmd,
+            commands::bisect_status_cmd,
+            commands::bisect_start_cmd,
+            commands::bisect_step_cmd,
+            commands::bisect_abort_cmd,
+            commands::bisect_finish_cmd,
+            commands::load_game_options_cmd,
+            commands::save_game_options_cmd,
+            commands::p2p_status_cmd,
+            commands::p2p_download_core_cmd,
+            commands::p2p_scan_lan_cmd,
+            commands::p2p_start_host_cmd,
+            commands::p2p_start_guest_cmd,
+            commands::p2p_stop_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");

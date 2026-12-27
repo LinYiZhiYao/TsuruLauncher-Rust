@@ -109,6 +109,8 @@ const S = {
   vsGenericContent: [],
   vsModAudit: null,
   vsModAuditing: false,
+  vsBisect: null,
+  vsGameOptions: null,
   vsRichWorlds: [],
   vsWorldBackups: [],
   vsWorldBackingUp: null,
@@ -202,6 +204,16 @@ const S = {
   nbtResult: null,
   nbtFilter: '',
   nbtViewMode: 'tree',
+  p2pStatus: null,
+  p2pTab: 'host',
+  p2pHostPort: '25565',
+  p2pGuestPort: '25565',
+  p2pRelayUrl: 'tcp://public.easytier.top:11010',
+  p2pInviteInput: '',
+  p2pLanWorlds: [],
+  p2pScanningLan: false,
+  p2pDownloading: false,
+  p2pDlProgress: null,
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
@@ -638,7 +650,7 @@ function renderPage(animate = false) {
   requestAnimationFrame(() => {
     syncSegmentedThumbs(!animate, host);
     if (animate) {
-      host.querySelectorAll('[data-stagger-host]').forEach((sh) => playStagger(sh, { maxItems: 8, stepMs: 40, capMs: 200, itemMs: 220, offsetY: -8 }));
+      host.querySelectorAll('[data-stagger-host]').forEach((sh) => playStagger(sh));
     }
     if (S.page === 'skin') syncSkin3dIframe();
     if (S.page === 'logs') {
@@ -666,8 +678,11 @@ function buildPaletteItems() {
     { label: '皮肤选择器（3D Three.js 预览与上传）', tag: '页面', run: () => navigate('skin') },
     { label: '版本设置（6 标签页实例配置）', tag: '页面', run: () => navigate('version-settings') },
     { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
-    { label: '实验室（9 大离线工具 + NCRE 620 题 + NBT 浏览器）', tag: '页面', run: () => navigate('lab') },
+    { label: '实验室（10 大离线工具 + NCRE + NBT + P2P 联机）', tag: '页面', run: () => navigate('lab') },
+    { label: 'P2P 联机房间（EasyTier 免管理员直连）', tag: '联机', run: () => openP2pTool() },
     { label: '多服监控台（收藏服务器与导入 servers.dat）', tag: '联机', run: () => openServersModal() },
+    { label: '游戏设置可视化调优（options.txt / Sodium / 超限夜视）', tag: '优化', run: () => { S.vsTab = 'options'; navigate('version-settings'); loadVersionSettingsData(true); } },
+    { label: 'Mod 二分排查助手（快速定位崩溃 Mod）', tag: '排障', run: () => { S.vsTab = 'mods'; S.vsContentSub = 'mods'; navigate('version-settings'); loadVersionSettingsData(true); } },
     { label: 'NBT 结构浏览器（查看 level.dat / servers.dat）', tag: '世界', run: () => { S.activeLabTool = 'nbt'; navigate('lab'); } },
     { label: '设置中心（外观 / Java / 下载 / 账号）', tag: '页面', run: () => navigate('settings') },
     { label: '启动当前选中实例', tag: '操作', run: () => launchSelected() },
@@ -1274,7 +1289,7 @@ async function searchResources(animateResults = true) {
         if (slot) {
           if (animateResults) {
             playContentCrossfade(slot, renderResourcesResults(S), { offsetY: 12, fromScale: 0.985, enterMs: 240, leaveMs: 120 });
-            slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st, { maxItems: 6, stepMs: 36, capMs: 180, itemMs: 220, offsetY: -8 }));
+            slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st));
           } else {
             slot.innerHTML = renderResourcesResults(S);
           }
@@ -1326,6 +1341,7 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
     const scan = await invoke('scan_instance_content', { instanceId: inst.id, subTab: S.vsContentSub });
     if (S.vsContentSub === 'mods') {
       S.mods = scan.mods || [];
+      S.vsBisect = await invoke('bisect_status_cmd', { instanceId: inst.id }).catch(() => null);
     } else if (S.vsContentSub === 'worlds') {
       S.vsGenericContent = scan.generic || [];
       const [rw, bk] = await Promise.all([
@@ -1339,6 +1355,9 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
       S.vsScreenshots = await invoke('list_screenshots_cmd', { instanceId: inst.id }).catch(() => []);
     } else {
       S.vsGenericContent = scan.generic || [];
+    }
+    if (S.vsTab === 'options') {
+      S.vsGameOptions = await invoke('load_game_options_cmd', { instanceId: inst.id }).catch(() => null);
     }
 
     // Probe counts for all 6 content tabs in parallel (matching r4b-light-vs-mods.png!)
@@ -1584,7 +1603,7 @@ document.addEventListener('click', async (ev) => {
         playContentCrossfade(slot, renderHomeInner(S), { offsetY: nextMin ? -16 : 16, fromScale: 0.95, enterMs: 250, leaveMs: 150, easing: EASE_OVERSHOOT });
         if (!nextMin) {
           const grid = document.getElementById('home-widgets-grid');
-          if (grid) playStagger(grid, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 220, offsetY: -8 });
+          if (grid) playStagger(grid);
         }
         renderRightDrawer(false);
       } else {
@@ -2019,7 +2038,7 @@ document.addEventListener('click', async (ev) => {
       const slot = document.getElementById('res-results-slot');
       if (slot) {
         playContentCrossfade(slot, renderResourcesResults(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
-        slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st, { maxItems: 6, stepMs: 35, capMs: 180, itemMs: 210, offsetY: -8 }));
+        slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st));
       }
       break;
     }
@@ -2109,7 +2128,7 @@ document.addEventListener('click', async (ev) => {
       if (slot) {
         playContentCrossfade(slot, renderResourceDetailTabBody(S), { offsetY: 14, fromScale: 0.985, enterMs: 240, leaveMs: 130, easing: EASE_OUT });
         const st = slot.querySelector('[data-stagger-host]');
-        if (st) playStagger(st, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 210, offsetY: -8 });
+        if (st) playStagger(st);
       }
       break;
     }
@@ -2215,7 +2234,7 @@ document.addEventListener('click', async (ev) => {
       const listSlot = document.getElementById('download-list-slot');
       if (listSlot) {
         playContentCrossfade(listSlot, renderDownloadList(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 });
-        playStagger(listSlot, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 210, offsetY: -8 });
+        playStagger(listSlot);
       }
       break;
     }
@@ -2442,7 +2461,7 @@ document.addEventListener('click', async (ev) => {
         playContentCrossfade(slot, renderVsTabBody(S), { offsetY: 14, fromScale: 0.988, enterMs: 240, leaveMs: 130, easing: EASE_OUT });
         requestAnimationFrame(() => syncSegmentedThumbs(false, slot));
       }
-      if (val === 'mods') loadVersionSettingsData(true);
+      if (val === 'mods' || val === 'options') loadVersionSettingsData(true);
       break;
     }
     case 'vs-sub': {
@@ -2464,6 +2483,194 @@ document.addEventListener('click', async (ev) => {
       if (S.page === 'version-settings') loadVersionSettingsData(true);
       else await refreshLocal();
       break;
+    case 'bisect-start': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      try {
+        S.vsBisect = await invoke('bisect_start_cmd', { instanceId: inst.id });
+        toast('success', 'Mod 二分排查已启动', `已自动启用一半模组，点击「启动本轮测试」开始排查`);
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('warn', '无法启动二分排查', String(e)); }
+      break;
+    }
+    case 'bisect-step': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      const crashed = val === '1';
+      try {
+        S.vsBisect = await invoke('bisect_step_cmd', { instanceId: inst.id, crashed });
+        if (S.vsBisect?.status === 'found') {
+          toast('success', '精准定位崩溃 Mod！', S.vsBisect.culprit || '');
+        } else {
+          toast('info', `已进入第 ${S.vsBisect?.round || 1} 轮`, `剩余怀疑范围 ${S.vsBisect?.suspects?.length || 0} 个`);
+        }
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('error', '切换下一轮失败', String(e)); }
+      break;
+    }
+    case 'bisect-abort': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      try {
+        const restored = await invoke('bisect_abort_cmd', { instanceId: inst.id });
+        S.vsBisect = null;
+        toast('info', '已中止排查并恢复原状', `共恢复 ${restored} 个模组`);
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('error', '恢复失败', String(e)); }
+      break;
+    }
+    case 'bisect-finish': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      try {
+        const culprit = await invoke('bisect_finish_cmd', { instanceId: inst.id });
+        S.vsBisect = null;
+        toast('success', '排查完成', culprit ? `问题模组 ${culprit} 已保持禁用` : '已结束会话');
+        await loadVersionSettingsData(true);
+      } catch (e) { toast('error', '完成失败', String(e)); }
+      break;
+    }
+    case 'reload-game-options': {
+      const inst = S.selectedInstance(); if (!inst) break;
+      S.vsGameOptions = await invoke('load_game_options_cmd', { instanceId: inst.id }).catch(() => null);
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) { slot.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot)); }
+      toast('info', '已重新读取游戏配置文件');
+      break;
+    }
+    case 'save-game-options': {
+      const inst = S.selectedInstance(); if (!inst || !S.vsGameOptions) break;
+      const writeSodium = val === 'sodium';
+      try {
+        await invoke('save_game_options_cmd', { instanceId: inst.id, options: S.vsGameOptions, writeSodium });
+        S.vsGameOptions.options_exists = true;
+        if (writeSodium) S.vsGameOptions.has_sodium = true;
+        toast('success', writeSodium ? '已保存游戏设置并写入 Sodium 配置' : '游戏设置已写入 options.txt');
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) { slot.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot)); }
+      } catch (e) { toast('error', '保存游戏设置失败', String(e)); }
+      break;
+    }
+    case 'apply-opt-preset': {
+      if (!S.vsGameOptions) break;
+      const o = S.vsGameOptions;
+      if (val === 'esports') {
+        o.render_distance = 8; o.simulation_distance = 6; o.max_fps = 260; o.enable_vsync = false;
+        o.graphics_mode = 0; o.particles = 2; o.render_clouds = 'false'; o.entity_shadows = false;
+        o.sodium_block_face_culling = true; o.sodium_fog_occlusion = true; o.sodium_entity_culling = true; o.sodium_animate_visible_only = true; o.sodium_always_defer_chunk = true;
+        toast('success', '已套用「极致高帧电竞」预设', '点击右上角「保存到游戏配置」生效');
+      } else if (val === 'balanced') {
+        o.render_distance = 12; o.simulation_distance = 10; o.max_fps = 140; o.enable_vsync = false;
+        o.graphics_mode = 1; o.particles = 1; o.render_clouds = 'fast'; o.entity_shadows = true; o.lang = 'zh_cn';
+        toast('success', '已套用「均衡推荐」预设', '点击右上角「保存到游戏配置」生效');
+      } else if (val === 'ultra') {
+        o.render_distance = 20; o.simulation_distance = 12; o.max_fps = 120; o.enable_vsync = false;
+        o.graphics_mode = 2; o.particles = 0; o.render_clouds = 'true'; o.entity_shadows = true;
+        toast('success', '已套用「高清视距画质」预设', '点击右上角「保存到游戏配置」生效');
+      } else if (val === 'fullbright') {
+        o.gamma = (o.gamma || 0) >= 5.0 ? 1.0 : 10.0;
+        toast('success', o.gamma >= 5.0 ? '已开启超限夜视 (Gamma 1000%)' : '已恢复标准亮度 (Gamma 100%)', '记得点击保存');
+      }
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) { slot.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot)); }
+      break;
+    }
+    case 'toggle-opt-bool': {
+      const k = btn.dataset.key;
+      if (!S.vsGameOptions || !(k in S.vsGameOptions)) break;
+      S.vsGameOptions[k] = !S.vsGameOptions[k];
+      btn.classList.toggle('on', !!S.vsGameOptions[k]);
+      break;
+    }
+    case 'set-opt-val': {
+      const k = btn.dataset.key;
+      if (!S.vsGameOptions) break;
+      S.vsGameOptions[k] = ['graphics_mode', 'particles', 'gui_scale', 'of_dynamic_lights'].includes(k) ? Number(val) : val;
+      const seg = btn.closest('.seg-control');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      break;
+    }
+    case 'open-p2p-lab': openP2pTool(); break;
+    case 'set-p2p-tab': {
+      S.p2pTab = val;
+      const slot = document.getElementById('lab-root-slot');
+      if (slot) {
+        rememberSegPositions(slot);
+        slot.innerHTML = renderLabToolDetail(S);
+        requestAnimationFrame(() => syncSegmentedThumbs(true, slot));
+      }
+      break;
+    }
+    case 'p2p-download-core': {
+      S.p2pDownloading = true;
+      S.p2pDlProgress = { stage: '正在连接 GitHub / 镜像源...', percent: 5 };
+      renderPage(false);
+      try {
+        const tag = await invoke('p2p_download_core_cmd');
+        S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: false });
+        toast('success', `EasyTier 核心 (${tag}) 安装成功`, '现在可以免管理员创建或加入 P2P 联机房间');
+      } catch (e) { toast('error', '下载 EasyTier 失败', String(e)); }
+      S.p2pDownloading = false;
+      renderPage(false);
+      break;
+    }
+    case 'p2p-scan-lan': {
+      S.p2pScanningLan = true; renderPage(false);
+      try {
+        S.p2pLanWorlds = await invoke('p2p_scan_lan_cmd');
+        if (S.p2pLanWorlds.length) {
+          S.p2pHostPort = String(S.p2pLanWorlds[0].port);
+          toast('success', `捕获到 ${S.p2pLanWorlds.length} 个局域网世界`, `已自动填入端口 ${S.p2pHostPort}`);
+        } else {
+          toast('info', '暂未检测到局域网世界', '请先进入单人存档点击「对局域网开放」，或直接手动填端口');
+        }
+      } catch (e) { toast('error', '扫描失败', String(e)); }
+      S.p2pScanningLan = false; renderPage(false);
+      break;
+    }
+    case 'p2p-pick-lan-port': S.p2pHostPort = String(val); renderPage(false); break;
+    case 'p2p-set-relay': S.p2pRelayUrl = val; renderPage(false); break;
+    case 'p2p-start-host': {
+      const port = parseInt(S.p2pHostPort, 10) || 25565;
+      try {
+        S.p2pStatus = await invoke('p2p_start_host_cmd', { hostPort: port, relayUrl: S.p2pRelayUrl || '' });
+        toast('success', 'P2P 联机房间已创建', '点击「复制邀请码」发给好友加入');
+        renderPage(false); renderRightDrawer(false);
+        startP2pPeerPoller();
+      } catch (e) { toast('error', '创建房间失败', String(e)); }
+      break;
+    }
+    case 'p2p-start-guest': {
+      const code = (S.p2pInviteInput || '').trim();
+      if (!code) return toast('warn', '请先粘贴好友发来的 TSURU-... 邀请码');
+      const lport = parseInt(S.p2pGuestPort, 10) || 25565;
+      try {
+        S.p2pStatus = await invoke('p2p_start_guest_cmd', { inviteCode: code, localPort: lport });
+        toast('success', '已接入好友 P2P 房间', `本地直连地址 ${S.p2pStatus.local_connect_addr}`);
+        renderPage(false); renderRightDrawer(false);
+        startP2pPeerPoller();
+      } catch (e) { toast('error', '加入房间失败', String(e)); }
+      break;
+    }
+    case 'p2p-refresh-peers': {
+      S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: true }).catch(() => S.p2pStatus);
+      renderPage(false);
+      break;
+    }
+    case 'p2p-stop': {
+      stopP2pPeerPoller();
+      S.p2pStatus = await invoke('p2p_stop_cmd').catch(() => S.p2pStatus);
+      toast('info', 'P2P 联机隧道已关闭');
+      renderPage(false); renderRightDrawer(false);
+      break;
+    }
+    case 'p2p-launch-join': {
+      const addr = S.p2pStatus?.local_connect_addr;
+      if (!addr) break;
+      const inst = S.selectedInstance();
+      if (inst) launchById(inst.id, addr);
+      else toast('warn', '请先选择或安装一个游戏实例');
+      break;
+    }
     case 'audit-mods': {
       const inst = S.selectedInstance(); if (!inst) break;
       S.vsModAuditing = true;
@@ -2784,6 +2991,10 @@ document.addEventListener('click', async (ev) => {
       if (val === 'nbt' && !S.nbtResult && S.worlds?.length) {
         S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: `${S.worlds[0].path}\\level.dat` }).catch(() => null);
       }
+      if (val === 'p2p') {
+        S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: true }).catch(() => null);
+        if (S.p2pStatus?.running) startP2pPeerPoller();
+      }
       const rootSlot = document.getElementById('lab-root-slot');
       if (rootSlot) {
         if (entering) {
@@ -2792,7 +3003,7 @@ document.addEventListener('click', async (ev) => {
         } else {
           playContentCrossfade(rootSlot, renderLabList(S), { offsetY: -18, fromScale: 0.985, enterMs: 220, leaveMs: 160, easing: EASE_OUT });
           const st = rootSlot.querySelector('[data-stagger-host]');
-          if (st) playStagger(st, { maxItems: 8, stepMs: 36, capMs: 180, itemMs: 210, offsetY: -8 });
+          if (st) playStagger(st);
         }
       } else {
         renderPage(true);
@@ -3062,6 +3273,31 @@ document.getElementById('drawer-edge-strip')?.addEventListener('click', () => {
   if (!S.rightDrawerOpen) toggleRightDrawer();
 });
 
+let p2pPollTimer = null;
+function startP2pPeerPoller() {
+  stopP2pPeerPoller();
+  p2pPollTimer = setInterval(async () => {
+    if (!S.p2pStatus?.running) { stopP2pPeerPoller(); return; }
+    const st = await invoke('p2p_status_cmd', { queryPeers: S.page === 'lab' && S.activeLabTool === 'p2p' }).catch(() => null);
+    if (!st) return;
+    S.p2pStatus = st;
+    if (!st.running) { stopP2pPeerPoller(); renderRightDrawer(false); }
+    if (S.page === 'lab' && S.activeLabTool === 'p2p') {
+      const slot = document.getElementById('lab-root-slot');
+      if (slot) slot.innerHTML = renderLabToolDetail(S);
+    }
+  }, 3500);
+}
+function stopP2pPeerPoller() {
+  if (p2pPollTimer) { clearInterval(p2pPollTimer); p2pPollTimer = null; }
+}
+async function openP2pTool() {
+  S.activeLabTool = 'p2p';
+  S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: true }).catch(() => null);
+  await navigate('lab');
+  if (S.p2pStatus?.running) startP2pPeerPoller();
+}
+
 async function resolvePickerDeps(modal) {
   if (!modal || modal.type !== 'install-picker') return;
   const targetInst = modal.instanceId || '';
@@ -3266,6 +3502,31 @@ document.addEventListener('input', async (ev) => {
       return;
     }
     else if (k === 'gradAngle') { S.gradAngle = v; syncGradPreviewInPlace(); return; }
+    else if (k === 'opt_render_distance' && S.vsGameOptions) {
+      S.vsGameOptions.render_distance = v;
+      const lb = document.getElementById('opt-rd-val'); if (lb) lb.textContent = `${v} 区块`;
+      return;
+    }
+    else if (k === 'opt_simulation_distance' && S.vsGameOptions) {
+      S.vsGameOptions.simulation_distance = v;
+      const lb = document.getElementById('opt-sd-val'); if (lb) lb.textContent = `${v} 区块`;
+      return;
+    }
+    else if (k === 'opt_max_fps' && S.vsGameOptions) {
+      S.vsGameOptions.max_fps = v;
+      const lb = document.getElementById('opt-fps-val'); if (lb) lb.textContent = v >= 260 ? '无限制' : `${v} FPS`;
+      return;
+    }
+    else if (k === 'opt_gamma_pct' && S.vsGameOptions) {
+      S.vsGameOptions.gamma = v / 100;
+      const lb = document.getElementById('opt-gamma-val'); if (lb) lb.textContent = `${v}%`;
+      return;
+    }
+    else if (k === 'opt_fov_degrees' && S.vsGameOptions) {
+      S.vsGameOptions.fov_degrees = v;
+      const lb = document.getElementById('opt-fov-val'); if (lb) lb.textContent = `${v}°`;
+      return;
+    }
     const labelSpan = el.parentElement?.querySelector('.mono');
     if (labelSpan && labelSpan.tagName !== 'INPUT') {
       labelSpan.textContent = k.endsWith('pct') ? `${v}%` : k === 'background_blur' ? `${v} px` : k === 'max_ram_mb' ? `${v} MB` : `${v} 线程`;
@@ -3499,6 +3760,11 @@ async function setupListeners() {
     S.updateProgress = payload;
     if (S.page === 'settings') renderPage(false);
   });
+  await listen('p2p-dl-progress', ({ payload }) => {
+    if (!payload) return;
+    S.p2pDlProgress = payload;
+    if (S.page === 'lab' && S.activeLabTool === 'p2p') renderPage(false);
+  });
   await listen('launch-exit', ({ payload }) => {
     S.runningPid = null;
     S.cfg.total_play_seconds = (S.cfg.total_play_seconds || 0) + (payload.elapsed_secs || 0);
@@ -3614,6 +3880,10 @@ async function boot() {
   if (S.page === 'version-settings') await loadVersionSettingsData();
   if (S.page === 'lab' && S.activeLabTool === 'nbt' && !S.nbtResult && S.worlds?.length) {
     S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: `${S.worlds[0].path}\\level.dat` }).catch(() => null);
+    renderPage(false);
+  }
+  if (S.page === 'lab' && S.activeLabTool === 'p2p') {
+    S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: false }).catch(() => null);
     renderPage(false);
   }
   if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id, S.modrinthHits[0].author || '');

@@ -2,9 +2,11 @@
 
 pub mod ai_tools;
 pub mod auth;
+pub mod bisect;
 pub mod config;
 pub mod crash;
 pub mod dpapi;
+pub mod game_options;
 pub mod java;
 pub mod loader;
 pub mod minecraft;
@@ -12,6 +14,7 @@ pub mod modrinth;
 pub mod mods;
 pub mod mojang;
 pub mod nbt;
+pub mod p2p;
 pub mod parity_services;
 pub mod quiz;
 pub mod server_ping;

@@ -1,7 +1,9 @@
 use crate::core::ai_tools::{self, AiToolInfo};
 use crate::core::auth::{self, AccountKind};
+use crate::core::bisect::{self, BisectSession};
 use crate::core::config::{self, InstanceProfile, LauncherConfig};
 use crate::core::crash::{self, CrashDiagnosis};
+use crate::core::game_options::{self, GameOptionsDto};
 use crate::core::java::{self, JavaRuntime};
 use crate::core::loader::{self, LoaderKind, LoaderVersionItem, UpdateCheckResult};
 use crate::core::minecraft::{self, LaunchRequest, LiveProcessBuffer, LocalInstance};
@@ -12,6 +14,7 @@ use crate::core::modrinth::{
 use crate::core::mods::{self, ContentSubTab, GenericContentItem, ModAuditReport, ModJarInfo, SavedWorld};
 use crate::core::mojang::{self, ManifestVersion};
 use crate::core::nbt::{self, NbtInspectResult};
+use crate::core::p2p::{self, DetectedLanWorld, P2pRuntime, P2pStatusDto};
 use crate::core::parity_services::{self, MinecraftNewsItem};
 use crate::core::quiz::{self, ExamPaper, PythonRunResult, QuizBank, QuizProgress};
 use crate::core::server_ping::{self, SavedServer, ServerStatus};
@@ -59,6 +62,7 @@ pub struct AppState {
     pub live_process: Mutex<Option<Arc<Mutex<LiveProcessBuffer>>>>,
     pub live_pid: Mutex<Option<u32>>,
     pub launch_logs: Mutex<Vec<String>>,
+    pub p2p: Arc<Mutex<P2pRuntime>>,
     pub cli: CliBootstrap,
     pub persist_config: bool,
 }
@@ -89,6 +93,7 @@ impl AppState {
             launch_logs: Mutex::new(vec![
                 "[Tsuru] Rust + Tauri v2 原生引擎初始化完成，等待启动游戏实例...".into(),
             ]),
+            p2p: Arc::new(Mutex::new(P2pRuntime::default())),
             cli,
             persist_config,
         }
@@ -1814,4 +1819,175 @@ pub async fn download_and_apply_update_cmd(
         silent,
     )
     .await
+}
+
+// ── 12. V1.4 FLAGSHIP: MOD BISECT, GAME OPTIONS TUNING & EASYTIER P2P ────────
+
+#[tauri::command]
+pub fn bisect_status_cmd(instance_id: String, state: State<'_, AppState>) -> Option<BisectSession> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    bisect::load_bisect_session(&gdir)
+}
+
+#[tauri::command]
+pub async fn bisect_start_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<BisectSession, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || bisect::start_bisect(&instance_id, &gdir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn bisect_step_cmd(
+    instance_id: String,
+    crashed: bool,
+    state: State<'_, AppState>,
+) -> Result<BisectSession, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || bisect::step_bisect(&gdir, crashed))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn bisect_abort_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<usize, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || bisect::abort_and_restore_bisect(&gdir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn bisect_finish_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || bisect::finish_bisect_keep_disabled(&gdir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn load_game_options_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<GameOptionsDto, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || game_options::load_game_options(&gdir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn save_game_options_cmd(
+    instance_id: String,
+    options: GameOptionsDto,
+    write_sodium: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || game_options::save_game_options(&gdir, &options, write_sodium))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn p2p_status_cmd(
+    query_peers: bool,
+    state: State<'_, AppState>,
+) -> Result<P2pStatusDto, String> {
+    let p2p_arc = Arc::clone(&state.p2p);
+    tokio::task::spawn_blocking(move || {
+        let mut g = p2p_arc.lock().unwrap();
+        p2p::build_status_dto(&mut g, query_peers)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn p2p_download_core_cmd(app: AppHandle) -> Result<String, String> {
+    let win = app
+        .get_webview_window("main")
+        .ok_or_else(|| "主窗口不可用".to_string())?;
+    p2p::download_easytier_core(&win).await
+}
+
+#[tauri::command]
+pub async fn p2p_scan_lan_cmd() -> Result<Vec<DetectedLanWorld>, String> {
+    tokio::task::spawn_blocking(|| p2p::scan_minecraft_lan_worlds(2200))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn p2p_start_host_cmd(
+    host_port: u16,
+    relay_url: String,
+    state: State<'_, AppState>,
+) -> Result<P2pStatusDto, String> {
+    let p2p_arc = Arc::clone(&state.p2p);
+    tokio::task::spawn_blocking(move || {
+        let mut g = p2p_arc.lock().unwrap();
+        p2p::start_host_room(&mut g, host_port, &relay_url)?;
+        Ok(p2p::build_status_dto(&mut g, false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn p2p_start_guest_cmd(
+    invite_code: String,
+    local_port: u16,
+    state: State<'_, AppState>,
+) -> Result<P2pStatusDto, String> {
+    let p2p_arc = Arc::clone(&state.p2p);
+    tokio::task::spawn_blocking(move || {
+        let mut g = p2p_arc.lock().unwrap();
+        p2p::start_guest_room(&mut g, &invite_code, local_port)?;
+        Ok(p2p::build_status_dto(&mut g, false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn p2p_stop_cmd(state: State<'_, AppState>) -> Result<P2pStatusDto, String> {
+    let p2p_arc = Arc::clone(&state.p2p);
+    tokio::task::spawn_blocking(move || {
+        let mut g = p2p_arc.lock().unwrap();
+        g.stop();
+        p2p::build_status_dto(&mut g, false)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }

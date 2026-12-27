@@ -14,6 +14,7 @@ const LAB_TOOLS = [
   { id: 'quiz',     name: 'NCRE 二级 Python 刷题', desc: '内置 620 道完整题库 · 6 视图（含 120 分钟 100 分全真模拟考与本机 Python 判题）', cat: '学习', ic: 'book' },
   { id: 'ai',       name: 'AI 工具管理器',    desc: '检测 OpenClaw / Claude Code / DSH，支持一键检查更新、全部更新与桌面快捷方式', cat: '工具', ic: 'wrench' },
   { id: 'nbt',      name: 'NBT 结构浏览器',   desc: '纯 Rust 离线解析 level.dat / servers.dat / .nbt，支持树形展开、搜索过滤与 JSON 导出', cat: '世界', ic: 'database' },
+  { id: 'p2p',      name: 'P2P 联机房间',     desc: '内嵌 EasyTier 免管理员局域网隧道，自动扫描开服端口、一键生成邀请码、游戏内自动发现房间', cat: '联机', ic: 'radio' },
 ];
 
 export function renderLabGridCards(S) {
@@ -69,7 +70,7 @@ export function renderLabList(S) {
         value: cat,
         variant: 'pill',
         width: '126px',
-        options: ['全部分类', '创作', '世界', '工具', '学习'].map((c) => ({ val: c, label: c })),
+        options: ['全部分类', '联机', '世界', '创作', '工具', '学习'].map((c) => ({ val: c, label: c })),
       })}
       ${renderGlassDropdown({
         id: 'lab-fav-dd',
@@ -297,6 +298,8 @@ export function renderLabToolDetail(S) {
     body = renderNcreQuiz(S);
   } else if (tool === 'nbt') {
     body = renderNbtExplorer(S);
+  } else if (tool === 'p2p') {
+    body = renderP2pRoom(S);
   }
 
   return `<div class="page-pad">
@@ -336,6 +339,146 @@ export function renderNbtTreeNode(node, filter, depth = 0) {
     <span class="nbt-tag-pill t-${esc(node.tag_type)}">${esc(node.tag_type)}</span>
     <span style="color:var(--t2);font-weight:600">${esc(node.name)}:</span>
     <span style="color:var(--t1);word-break:break-all">${esc(node.value)}</span>
+  </div>`;
+}
+
+function renderP2pRoom(S) {
+  const st = S.p2pStatus || { installed: false, core_version: '', running: false, mode: 'idle', invite_code: '', local_connect_addr: '', host_port: 25565, relay_url: 'tcp://public.easytier.top:11010', lan_broadcasting: false, peers: [], logs: [] };
+  const tab = S.p2pTab || 'host';
+  const lanList = S.p2pLanWorlds || [];
+  return `<div class="col" style="gap:14px">
+    <!-- Core Status Header -->
+    <div class="p2p-hero">
+      <div class="row-between" style="flex-wrap:wrap;gap:10px">
+        <div class="row" style="gap:11px">
+          <div class="lab-icon-box" style="width:46px;height:46px;border-radius:14px">${icon('radio', 22)}</div>
+          <div>
+            <div class="row" style="gap:7px">
+              <span style="font-size:18px;font-weight:700">P2P 联机房间 · EasyTier</span>
+              <span class="${st.running ? 'badge-accent' : (st.installed ? 'badge-info' : 'badge-neutral')}">${st.running ? (st.mode === 'host' ? '房主在线' : '已连接好友') : (st.installed ? '核心就绪' : '未安装核心')}</span>
+            </div>
+            <div style="font-size:12px;color:var(--t3);margin-top:2px">零公网 IP · 免管理员权限 (--no-tun 端口转发) · 自动打洞直连 + 国内公益中继兜底${st.core_version ? ` · ${esc(st.core_version)}` : ''}</div>
+          </div>
+        </div>
+        <div class="row" style="gap:7px">
+          ${!st.installed ? `<button class="btn-primary" style="padding:8px 16px;font-size:12.5px" data-act="p2p-download-core" ${S.p2pDownloading ? 'disabled' : ''}>${icon('download', 14)} ${S.p2pDownloading ? '下载核心中...' : '一键下载 EasyTier 核心 (~8 MB)'}</button>` : ''}
+          ${st.running ? `<button class="btn-ghost btn-sm" data-act="p2p-refresh-peers">${icon('refresh', 12)} 刷新节点</button><button class="btn-danger btn-sm" data-act="p2p-stop">关闭联机隧道</button>` : ''}
+        </div>
+      </div>
+
+      ${S.p2pDownloading && S.p2pDlProgress ? `<div class="inset-card col" style="padding:10px 13px;gap:6px">
+        <div class="row-between" style="font-size:11.5px;color:var(--t2)">
+          <span>${esc(S.p2pDlProgress.stage || '正在下载 EasyTier...')}</span>
+          <span class="mono" style="color:var(--accent);font-weight:700">${S.p2pDlProgress.percent || 0}%</span>
+        </div>
+        <div class="update-prog-track"><div class="update-prog-fill" style="width:${S.p2pDlProgress.percent || 0}%"></div></div>
+      </div>` : ''}
+
+      ${st.running ? `
+        <!-- Active Tunnel Panel -->
+        <div class="col" style="gap:10px">
+          ${st.mode === 'host' ? `
+            <div style="font-size:12.5px;font-weight:700;color:var(--t2)">房间邀请码（发给朋友粘贴加入即可）：</div>
+            <div class="p2p-invite-box">
+              <div class="p2p-code">${esc(st.invite_code)}</div>
+              <button class="btn-primary btn-sm" style="min-height:32px;padding:0 14px;border-radius:999px" data-act="copy-text" data-text="${esc(st.invite_code)}" data-label="已复制 P2P 邀请码，快发给好友吧！">${icon('copy', 12)} 复制邀请码</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--t3)">当前正在共享本机端口 <b class="mono">${st.host_port}</b>，请确保游戏内已点击「对局域网开放」且端口一致。</div>
+          ` : `
+            <div class="p2p-invite-box">
+              <div class="flex-1">
+                <div style="font-size:12px;color:var(--t3)">本地映射进服地址${st.lan_broadcasting ? '（已自动广播到游戏「多人游戏 -> 局域网世界」）' : ''}</div>
+                <div class="p2p-code" style="font-size:15px;margin-top:2px">${esc(st.local_connect_addr)}</div>
+              </div>
+              <button class="btn-ghost btn-sm" data-act="copy-text" data-text="${esc(st.local_connect_addr)}" data-label="已复制本地联机地址">${icon('copy', 12)} 复制地址</button>
+              <button class="btn-primary btn-sm" style="min-height:34px;padding:0 16px;border-radius:999px" data-act="p2p-launch-join">${icon('play', 12)} 启动并直连进房</button>
+            </div>
+          `}
+
+          <div class="col" style="gap:6px">
+            <div class="row-between">
+              <b style="font-size:13px">实时节点与链路质量 (${(st.peers || []).length})</b>
+              <span style="font-size:11px;color:var(--t3)">中继节点：${esc(st.relay_url)}</span>
+            </div>
+            ${(st.peers || []).length ? st.peers.map((pr) => {
+              const pCls = pr.cost === 'P2P 直连' || pr.cost === '本机' ? 'good' : 'mid';
+              return `<div class="p2p-peer-row">
+                <div class="row" style="gap:8px">
+                  <span style="font-weight:700;font-size:13px">${esc(pr.hostname)}</span>
+                  <span class="badge-neutral mono">${esc(pr.ipv4 || 'no-tun')}</span>
+                  <span class="ping-pill ${pCls}">${esc(pr.cost)}</span>
+                </div>
+                <div class="row" style="gap:8px;font-size:11.5px;color:var(--t3)">
+                  <span class="mono">${esc(pr.tunnel_proto)}</span>
+                  <b class="mono" style="color:var(--t1)">${pr.latency_ms > 0 ? `${pr.latency_ms.toFixed(1)} ms` : '-'}</b>
+                </div>
+              </div>`;
+            }).join('') : `<div class="inset-card" style="padding:12px 14px;font-size:12px;color:var(--t3)">隧道已启动，正在握手连接中继与好友节点… 约 2 秒后点「刷新节点」查看 P2P 延迟。</div>`}
+          </div>
+        </div>
+      ` : `
+        <!-- Create / Join Mode Switcher -->
+        <div class="seg-control" data-seg="p2p-tab" style="width:fit-content">
+          <div class="seg-thumb"></div>
+          <button class="seg-btn ${tab === 'host' ? 'active' : ''}" data-act="set-p2p-tab" data-val="host">我是房主（开房间）</button>
+          <button class="seg-btn ${tab === 'guest' ? 'active' : ''}" data-act="set-p2p-tab" data-val="guest">加入好友房间</button>
+        </div>
+
+        ${tab === 'host' ? `
+          <div class="col" style="gap:11px">
+            <div class="inset-card col" style="padding:12px 14px;gap:8px">
+              <div class="row-between" style="flex-wrap:wrap;gap:6px">
+                <span style="font-size:12.5px;font-weight:700">第 1 步：游戏内点击「对局域网开放」，然后自动抓取端口</span>
+                <button class="btn-ghost btn-sm" data-act="p2p-scan-lan" ${S.p2pScanningLan ? 'disabled' : ''}>${icon('search', 12)} ${S.p2pScanningLan ? '嗅探局域网广播中...' : '自动扫描局域网世界'}</button>
+              </div>
+              ${lanList.length ? `<div class="row" style="flex-wrap:wrap;gap:6px">
+                ${lanList.map((w) => `<button class="btn-ghost btn-sm active" data-act="p2p-pick-lan-port" data-val="${w.port}">${icon('globe', 12)} ${esc(w.motd)} · 端口 ${w.port}</button>`).join('')}
+              </div>` : `<div style="font-size:11.5px;color:var(--t3)">提示：也可直接填写你的本地开服端口（如 25565 或游戏聊天栏提示的 5 位局域网端口）。</div>`}
+            </div>
+
+            <div class="row" style="gap:10px;flex-wrap:wrap">
+              <div style="width:150px">
+                <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">本地游戏端口</div>
+                <input class="glass-input mono" style="width:100%" value="${esc(S.p2pHostPort || '25565')}" data-bind="p2pHostPort" placeholder="25565" />
+              </div>
+              <div class="flex-1" style="min-width:220px">
+                <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">公网中继节点（打洞协调 + 兜底转发）</div>
+                <input class="glass-input mono" style="width:100%" value="${esc(S.p2pRelayUrl || 'tcp://public.easytier.top:11010')}" data-bind="p2pRelayUrl" placeholder="tcp://public.easytier.top:11010" />
+              </div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button class="btn-primary" style="padding:8px 20px" data-act="p2p-start-host" ${!st.installed ? 'disabled' : ''}>${icon('radio', 14)} 创建联机房间并生成邀请码</button>
+              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="tcp://public.easytier.top:11010">默认公益服</button>
+              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="tcp://public.easytier.cn:11010">国内备用中继</button>
+            </div>
+          </div>
+        ` : `
+          <div class="col" style="gap:11px">
+            <div>
+              <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">粘贴好友发来的 Tsuru P2P 邀请码</div>
+              <input class="glass-input mono" style="width:100%" value="${esc(S.p2pInviteInput || '')}" data-bind="p2pInviteInput" placeholder="TSURU-eyJuIjoi..." />
+            </div>
+            <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
+              <div style="width:160px">
+                <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">本地映射端口（防冲突自动顺延）</div>
+                <input class="glass-input mono" style="width:100%" value="${esc(S.p2pGuestPort || '25565')}" data-bind="p2pGuestPort" placeholder="25565" />
+              </div>
+              <button class="btn-primary" style="padding:8px 20px" data-act="p2p-start-guest" ${!st.installed ? 'disabled' : ''}>${icon('play', 14)} 连接好友房间</button>
+            </div>
+            <div style="font-size:11.5px;color:var(--t3)">连接后无需任何虚拟网卡权限：游戏多人界面会自动出现「局域网世界」，也可直接用 <code>127.0.0.1:端口</code> 直连！</div>
+          </div>
+        `}
+      `}
+    </div>
+
+    ${(st.logs || []).length ? `<div class="glass-card col" style="padding:14px 16px;gap:8px">
+      <div class="row-between"><b style="font-size:13px">联机核心日志</b><span class="badge-neutral">${st.logs.length} 行</span></div>
+      <div class="log-console" style="min-height:110px;max-height:180px">
+        <div class="mono" style="padding:10px 13px;overflow-y:auto;font-size:11.5px;line-height:1.55;user-select:text">
+          ${st.logs.slice(-30).map((l) => `<div class="log-line">${esc(l)}</div>`).join('')}
+        </div>
+      </div>
+    </div>` : ''}
   </div>`;
 }
 
