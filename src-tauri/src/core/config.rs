@@ -29,6 +29,7 @@ impl HomeWidgetCfg {
             Self { key: "java".into(), title: "运行环境 (Java)".into(), visible: false, span: 1 },
             Self { key: "shortcuts".into(), title: "快捷操作".into(), visible: false, span: 1 },
             Self { key: "greeting".into(), title: "每日挑战".into(), visible: false, span: 1 },
+            Self { key: "server".into(), title: "服务器直连探测".into(), visible: false, span: 1 },
         ]
     }
 }
@@ -220,7 +221,7 @@ impl Default for LauncherConfig {
             prefer_mcim_mirror: true,
             download_source: "bmclapi".into(),
             max_download_threads: 64,
-            modrinth_api_url: "https://api.modrinth.com/v2".into(),
+            modrinth_api_url: String::new(),
             curseforge_api_key: String::new(),
             language: "zh-CN".into(),
             accounts: Vec::new(),
@@ -327,47 +328,47 @@ pub fn load_config() -> LauncherConfig {
                 if let Some(b) = v.get("UseGenerationalZgc").and_then(|x| x.as_bool()) {
                     cfg.use_generational_zgc = b;
                 }
-            }
-
-            if cfg.background_image_path.is_empty() {
-                if let Some(s) = v.get("BackgroundImagePath").and_then(|x| x.as_str()) {
-                    cfg.background_image_path = s.to_string();
+                if cfg.background_image_path.is_empty() {
+                    if let Some(s) = v.get("BackgroundImagePath").and_then(|x| x.as_str()) {
+                        cfg.background_image_path = s.to_string();
+                    }
+                }
+                if let Some(s) = v.get("JavaPath").and_then(|x| x.as_str()) {
+                    if !s.trim().is_empty() && cfg.java_path.is_empty() {
+                        cfg.java_path = s.to_string();
+                    }
+                }
+                if let Some(m) = v.get("MaxRam").and_then(|x| x.as_u64()) {
+                    if m >= 512 {
+                        cfg.max_ram_mb = m as u32;
+                    }
+                }
+                if let Some(s) = v.get("LastSelectedVersionId").and_then(|x| x.as_str()) {
+                    if !s.trim().is_empty() && cfg.selected_version.is_empty() {
+                        cfg.selected_version = s.to_string();
+                    }
+                }
+                if let Some(s) = v.get("QuickConnectServerAddress").and_then(|x| x.as_str()) {
+                    if cfg.server_address.is_empty() {
+                        cfg.server_address = s.to_string();
+                    }
+                }
+                if let Some(n) = v.get("LaunchCount").and_then(|x| x.as_u64()) {
+                    cfg.total_launches = cfg.total_launches.max(n as u32);
+                }
+                if let Some(secs) = v.get("TotalPlaySeconds").and_then(|x| x.as_u64()) {
+                    cfg.total_play_seconds = cfg.total_play_seconds.max(secs);
+                }
+                if let Some(key) = v.get("CurseForgeApiKey").and_then(|x| x.as_str()) {
+                    if cfg.curseforge_api_key.is_empty() && !key.trim().is_empty() {
+                        cfg.curseforge_api_key = key.to_string();
+                    }
                 }
             }
+
             if let Some(s) = v.get("GamePath").and_then(|x| x.as_str()) {
                 if !s.trim().is_empty() && (!rs_exists || cfg.game_path.is_empty()) {
                     cfg.game_path = s.to_string();
-                }
-            }
-            if let Some(s) = v.get("JavaPath").and_then(|x| x.as_str()) {
-                if !s.trim().is_empty() && cfg.java_path.is_empty() {
-                    cfg.java_path = s.to_string();
-                }
-            }
-            if let Some(m) = v.get("MaxRam").and_then(|x| x.as_u64()) {
-                if m >= 512 && !rs_exists {
-                    cfg.max_ram_mb = m as u32;
-                }
-            }
-            if let Some(s) = v.get("LastSelectedVersionId").and_then(|x| x.as_str()) {
-                if !s.trim().is_empty() && cfg.selected_version.is_empty() {
-                    cfg.selected_version = s.to_string();
-                }
-            }
-            if let Some(s) = v.get("QuickConnectServerAddress").and_then(|x| x.as_str()) {
-                if cfg.server_address.is_empty() {
-                    cfg.server_address = s.to_string();
-                }
-            }
-            if let Some(n) = v.get("LaunchCount").and_then(|x| x.as_u64()) {
-                cfg.total_launches = cfg.total_launches.max(n as u32);
-            }
-            if let Some(secs) = v.get("TotalPlaySeconds").and_then(|x| x.as_u64()) {
-                cfg.total_play_seconds = cfg.total_play_seconds.max(secs);
-            }
-            if let Some(key) = v.get("CurseForgeApiKey").and_then(|x| x.as_str()) {
-                if cfg.curseforge_api_key.is_empty() && !key.trim().is_empty() {
-                    cfg.curseforge_api_key = key.to_string();
                 }
             }
 
@@ -483,6 +484,17 @@ pub fn save_config(cfg: &LauncherConfig) {
     }
 }
 
+pub fn account_matches_key(a: &Account, raw_key: &str) -> bool {
+    let stripped = raw_key
+        .strip_prefix("ms:")
+        .or_else(|| raw_key.strip_prefix("ygg:"))
+        .or_else(|| raw_key.strip_prefix("off:"))
+        .unwrap_or(raw_key);
+    a.key().eq_ignore_ascii_case(raw_key)
+        || a.key().eq_ignore_ascii_case(stripped)
+        || (!a.uuid.is_empty() && a.uuid.eq_ignore_ascii_case(stripped))
+}
+
 impl LauncherConfig {
     pub fn appearance_mode(&self) -> AppearanceMode {
         AppearanceMode::from_str_loose(&self.theme_mode)
@@ -516,7 +528,7 @@ impl LauncherConfig {
     pub fn active_account(&self) -> Account {
         self.accounts
             .iter()
-            .find(|a| a.key().eq_ignore_ascii_case(&self.current_account_key))
+            .find(|a| account_matches_key(a, &self.current_account_key))
             .or_else(|| self.accounts.first())
             .cloned()
             .unwrap_or_else(|| Account {
@@ -554,7 +566,9 @@ impl LauncherConfig {
         let key = acc.key();
         if let Some(existing) = self.accounts.iter_mut().find(|a| {
             a.key().eq_ignore_ascii_case(&key)
-                || (a.username.eq_ignore_ascii_case(&acc.username) && a.kind == acc.kind)
+                || (a.username.eq_ignore_ascii_case(&acc.username)
+                    && a.kind == acc.kind
+                    && a.yggdrasil_server.eq_ignore_ascii_case(&acc.yggdrasil_server))
         }) {
             *existing = acc;
         } else {

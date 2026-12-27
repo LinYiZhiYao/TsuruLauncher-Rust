@@ -328,20 +328,26 @@ fn is_png(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// Checks columns `x = 54..=55, y = 20..32` (1:1 with WPF `SkinService.DetectSlim`).
+/// Checks columns `x = 54..=55, y = 20..32` scaled for 64×64 or 128×128 HD skins (1:1 with WPF `SkinService.DetectSlim`).
 fn detect_slim_from_texture(skin: &RgbaImage) -> bool {
     if skin.width() < 64 || skin.height() < 64 {
         return false;
     }
+    let s = (skin.width() / 64).max(1);
+    if skin.height() < 64 * s {
+        return false;
+    }
     let mut transparent = 0u32;
-    for y in 20..32 {
-        for x in 54..=55 {
+    let mut total = 0u32;
+    for y in (20 * s)..(32 * s) {
+        for x in (54 * s)..(56 * s) {
+            total += 1;
             if skin.get_pixel(x, y)[3] < 10 {
                 transparent += 1;
             }
         }
     }
-    transparent >= 20
+    total > 0 && transparent * 100 >= total * 83
 }
 
 /// Renders a crisp 3D-angled (`-24°` yaw) software thumbnail (`96×144` RGBA) matching WPF `SkinPreview3D.RenderThumbnail`!
@@ -357,7 +363,8 @@ pub fn render_3d_thumbnail(skin: &RgbaImage, slim: bool) -> (u32, u32, Vec<u8>) 
     let cx = w as f32 * 0.5;
     let cy = h as f32 * 0.51;
     let dist = 70.0_f32;
-    let is_64 = skin.height() >= 64;
+    let ts = (skin.width() / 64).max(1);
+    let is_64 = skin.height() >= 64 * ts;
     let aw: u32 = if slim { 3 } else { 4 };
     let aw_f = aw as f32;
     let arm_x = 4.0 + aw_f * 0.5;
@@ -377,23 +384,27 @@ pub fn render_3d_thumbnail(skin: &RgbaImage, slim: bool) -> (u32, u32, Vec<u8>) 
 
         for (tl, tr, bl, n, fu, fv, fw, fh) in faces {
             let shade = (0.72 + 0.28 * (n[0] * -0.2 + n[1] * 0.55 + n[2] * 0.80).max(0.0)).min(1.0);
-            for ty in 0..fh {
-                for tx in 0..fw {
-                    let px = fu + tx;
-                    let py = fv + ty;
+            let sfu = fu * ts;
+            let sfv = fv * ts;
+            let sfw = fw * ts;
+            let sfh = fh * ts;
+            let sub = if ts > 1 { 2 } else { 4 };
+            for ty in 0..sfh {
+                for tx in 0..sfw {
+                    let px = sfu + tx;
+                    let py = sfv + ty;
                     if px >= skin.width() || py >= skin.height() { continue; }
                     let c = *skin.get_pixel(px, py);
                     if overlay && c[3] < 24 { continue; }
-                    let u0 = tx as f32 / fw as f32;
-                    let v0 = ty as f32 / fh as f32;
-                    let u1 = (tx + 1) as f32 / fw as f32;
-                    let v1 = (ty + 1) as f32 / fh as f32;
+                    let u0 = tx as f32 / sfw as f32;
+                    let v0 = ty as f32 / sfh as f32;
+                    let u1 = (tx + 1) as f32 / sfw as f32;
+                    let v1 = (ty + 1) as f32 / sfh as f32;
 
-                    // Sample 2x2 sub-texel grid for gap-free crisp rendering
-                    for sy in 0..4 {
-                        for sx in 0..4 {
-                            let u = u0 + (u1 - u0) * (sx as f32 + 0.5) / 4.0;
-                            let v = v0 + (v1 - v0) * (sy as f32 + 0.5) / 4.0;
+                    for sy in 0..sub {
+                        for sx in 0..sub {
+                            let u = u0 + (u1 - u0) * (sx as f32 + 0.5) / sub as f32;
+                            let v = v0 + (v1 - v0) * (sy as f32 + 0.5) / sub as f32;
                             let wx = center[0] + tl[0] + (tr[0] - tl[0]) * u + (bl[0] - tl[0]) * v;
                             let wy = center[1] + tl[1] + (tr[1] - tl[1]) * u + (bl[1] - tl[1]) * v;
                             let wz = center[2] + tl[2] + (tr[2] - tl[2]) * u + (bl[2] - tl[2]) * v;

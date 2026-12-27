@@ -1,6 +1,7 @@
 use crate::core::auth::Account;
 use crate::core::config::tsuru_appdata_dir;
-use crate::core::modrinth::build_http_client;
+use crate::core::dpapi;
+use crate::core::modrinth::{build_download_client, build_http_client};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
@@ -274,7 +275,7 @@ pub async fn check_and_update_mods(
         "forge" => "forge",
         "neoforge" => "neoforge",
         "quilt" => "quilt",
-        _ => "fabric",
+        _ => return Err("当前为原版实例，不支持自动检查模组更新".into()),
     };
 
     let payload = json!({
@@ -285,6 +286,7 @@ pub async fn check_and_update_mods(
     });
 
     let client = build_http_client();
+    let dl_client = build_download_client();
     let bases = if prefer_mcim {
         ["https://mod.mcimirror.top/modrinth/v2", "https://api.modrinth.com/v2"]
     } else {
@@ -323,35 +325,49 @@ pub async fn check_and_update_mods(
         }
         let Some(url) = pf.get("url").and_then(|s| s.as_str()) else { continue };
         let Some(fname) = pf.get("filename").and_then(|s| s.as_str()) else { continue };
-        let dl_url = if prefer_mcim {
-            url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top")
+        let safe_fname = Path::new(fname)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mod.jar");
+        let mcim_url = url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top");
+        let dl_urls = if prefer_mcim && mcim_url != url {
+            vec![mcim_url, url.to_string()]
+        } else if mcim_url != url {
+            vec![url.to_string(), mcim_url]
         } else {
-            url.to_string()
+            vec![url.to_string()]
         };
-        if let Ok(r) = client.get(&dl_url).send().await {
-            if r.status().is_success() {
-                if let Ok(bytes) = r.bytes().await {
-                    let got_sha1 = hex::encode(Sha1::digest(&bytes));
-                    if !got_sha1.eq_ignore_ascii_case(new_hash) {
-                        continue;
-                    }
-                    // Backup old mod into `mods/.backup/` before atomic replace!
-                    let backup_dir = mods_dir.join(".backup");
-                    let _ = tokio::fs::create_dir_all(&backup_dir).await;
-                    if let Some(old_name) = old_path.file_name() {
-                        let _ = tokio::fs::copy(old_path, backup_dir.join(old_name)).await;
-                    }
-                    let new_path = mods_dir.join(fname);
-                    let tmp_path = mods_dir.join(format!("{}.new", fname));
-                    if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
-                        if tokio::fs::rename(&tmp_path, &new_path).await.is_ok() {
-                            if new_path != *old_path {
-                                let _ = tokio::fs::remove_file(old_path).await;
-                            }
-                            updated += 1;
+
+        let mut downloaded: Option<Vec<u8>> = None;
+        for u in dl_urls {
+            if let Ok(r) = dl_client.get(&u).send().await {
+                if r.status().is_success() {
+                    if let Ok(b) = r.bytes().await {
+                        let got_sha1 = hex::encode(Sha1::digest(&b));
+                        if got_sha1.eq_ignore_ascii_case(new_hash) {
+                            downloaded = Some(b.to_vec());
+                            break;
                         }
                     }
                 }
+            }
+        }
+        let Some(bytes) = downloaded else { continue };
+
+        // Backup old mod into `mods/.backup/` before atomic replace!
+        let backup_dir = mods_dir.join(".backup");
+        let _ = tokio::fs::create_dir_all(&backup_dir).await;
+        if let Some(old_name) = old_path.file_name() {
+            let _ = tokio::fs::copy(old_path, backup_dir.join(old_name)).await;
+        }
+        let new_path = mods_dir.join(safe_fname);
+        let tmp_path = mods_dir.join(format!("{}.new", safe_fname));
+        if tokio::fs::write(&tmp_path, &bytes).await.is_ok() {
+            if tokio::fs::rename(&tmp_path, &new_path).await.is_ok() {
+                if new_path != *old_path {
+                    let _ = tokio::fs::remove_file(old_path).await;
+                }
+                updated += 1;
             }
         }
     }
@@ -360,10 +376,32 @@ pub async fn check_and_update_mods(
 }
 
 /// Exports an instance into a standard `.mrpack` Modrinth modpack archive!
-pub fn export_instance_mrpack(inst_dir: &Path, inst_id: &str, mc_ver: &str, out_path: &Path) -> Result<usize, String> {
+pub fn export_instance_mrpack(
+    inst_dir: &Path,
+    inst_id: &str,
+    mc_ver: &str,
+    loader: &str,
+    loader_version: &str,
+    out_path: &Path,
+) -> Result<usize, String> {
     let file = fs::File::create(out_path).map_err(|e| format!("无法创建导出文件: {}", e))?;
     let mut zip = zip::ZipWriter::new(file);
     let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    let mut deps = serde_json::Map::new();
+    deps.insert("minecraft".into(), json!(mc_ver));
+    if !loader_version.trim().is_empty() {
+        let key = match loader.to_ascii_lowercase().as_str() {
+            "fabric" => Some("fabric-loader"),
+            "quilt" => Some("quilt-loader"),
+            "forge" => Some("forge"),
+            "neoforge" => Some("neoforge"),
+            _ => None,
+        };
+        if let Some(k) = key {
+            deps.insert(k.into(), json!(loader_version.trim()));
+        }
+    }
 
     let index = json!({
         "formatVersion": 1,
@@ -372,9 +410,7 @@ pub fn export_instance_mrpack(inst_dir: &Path, inst_id: &str, mc_ver: &str, out_
         "name": inst_id,
         "summary": "Exported by Tsuru Launcher RS",
         "files": [],
-        "dependencies": {
-            "minecraft": mc_ver
-        }
+        "dependencies": deps,
     });
     zip.start_file("modrinth.index.json", opts).map_err(|e| e.to_string())?;
     zip.write_all(serde_json::to_string_pretty(&index).unwrap_or_default().as_bytes())
@@ -490,8 +526,15 @@ pub fn export_accounts_backup(accounts: &[Account], out_path: &Path) -> Result<u
 
 pub fn import_accounts_backup(in_path: &Path) -> Result<Vec<Account>, String> {
     let raw = fs::read_to_string(in_path).map_err(|e| e.to_string())?;
-    if let Ok(b) = serde_json::from_str::<AccountsBackup>(&raw) {
-        return Ok(b.accounts);
+    let mut list = if let Ok(b) = serde_json::from_str::<AccountsBackup>(&raw) {
+        b.accounts
+    } else {
+        serde_json::from_str::<Vec<Account>>(&raw).map_err(|e| format!("不是有效的账号备份 JSON: {}", e))?
+    };
+    for acc in &mut list {
+        acc.access_token = dpapi::unprotect_token(&acc.access_token);
+        acc.refresh_token = dpapi::unprotect_token(&acc.refresh_token);
+        acc.client_token = dpapi::unprotect_token(&acc.client_token);
     }
-    serde_json::from_str::<Vec<Account>>(&raw).map_err(|e| format!("不是有效的账号备份 JSON: {}", e))
+    Ok(list)
 }

@@ -10,7 +10,7 @@ export function renderSkinGalleryInner(S) {
   const visible = isOfficial ? officialSkins : savedSkins;
 
   const addTile = !isOfficial
-    ? `<button class="skin-card specular-card" style="border-style:dashed;justify-content:center;gap:8px" data-act="import-skin">
+    ? `<button class="skin-drop-card" data-act="import-skin">
          <div class="btn-circle accent" style="width:40px;height:40px">${icon('plus', 18)}</div>
          <div style="font-size:13px;font-weight:700;color:var(--t1)">添加皮肤</div>
          <div style="font-size:11px;color:var(--t3)">拖放 PNG 到窗口</div>
@@ -31,7 +31,7 @@ export function renderSkinGalleryInner(S) {
     return `<div class="skin-card specular-card ${sel ? 'selected' : ''}" data-act="select-skin" data-idx="${origIdx}">
       ${delBtn}
       <img class="skin-thumb" src="${sk.thumb_data_url}" alt="${esc(sk.name)}" />
-      <div class="truncate" style="width:100%;text-align:center;font-size:12.5px;font-weight:${sel ? 700 : 600};color:${sel ? 'var(--accent)' : 'var(--t1)'}">${esc(sk.name)}</div>
+      <div class="truncate skin-card-name">${esc(sk.name)}</div>
       ${badge}
     </div>`;
   }).join('');
@@ -57,17 +57,17 @@ export function renderSkin(S) {
 
   return `<div class="skin-page">
     <div class="skin-topbar">
-      <div style="font-size:21px;font-weight:700">皮肤选择器</div>
-      <div class="row-between">
+      <div class="row" style="gap:14px;flex-wrap:wrap">
+        <div style="font-size:21px;font-weight:700">皮肤选择器</div>
         <div class="seg-control" data-seg="skin-tab">
           <div class="seg-thumb"></div>
           <button class="seg-btn ${!isOfficial ? 'active' : ''}" data-act="skin-tab" data-val="saved">已保存皮肤 (${savedSkins.length})</button>
           <button class="seg-btn ${isOfficial ? 'active' : ''}" data-act="skin-tab" data-val="official">官方皮肤 (${officialSkins.length})</button>
         </div>
-        <div class="row">
-          <button class="btn-ghost" data-act="sync-skin">${icon('refresh', 13)} 同步账号皮肤</button>
-          <button class="btn-primary" style="padding:7px 15px;font-size:12.5px" data-act="import-skin">${icon('plus', 14)} 创建皮肤</button>
-        </div>
+      </div>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn-ghost" data-act="sync-skin">${icon('refresh', 13)} 同步账号皮肤</button>
+        <button class="btn-primary" style="padding:7px 15px;font-size:12.5px" data-act="import-skin">${icon('plus', 14)} 创建皮肤</button>
       </div>
     </div>
 
@@ -111,56 +111,62 @@ export function renderVsTabBody(S) {
 
   if (tab === 'general') {
     const ch = prof.update_channel || S.cfg.update_channel || 'release';
-    return `<div class="col" style="gap:18px">
-      <div class="row" style="gap:24px;align-items:flex-start">
-        <div class="flex-1 col" style="gap:16px">
-          <div>
-            <div style="font-size:13.5px;font-weight:700;margin-bottom:6px">名称</div>
-            <input class="glass-input" style="width:100%;background:var(--glass-card)" value="${esc(instId)}" readonly />
+    return `<div class="col" style="gap:16px">
+      <div class="settings-group-card">
+        <div class="settings-row" style="gap:20px;align-items:flex-start;flex-wrap:wrap">
+          <div class="flex-1 col" style="gap:14px;min-width:220px">
+            <div>
+              <div style="font-size:13px;font-weight:700;color:var(--t2);margin-bottom:6px">实例名称</div>
+              <input class="glass-input" style="width:100%" value="${esc(instId)}" readonly />
+            </div>
+            <div>
+              <div style="font-size:13px;font-weight:700;color:var(--t2);margin-bottom:6px">桌面快捷方式</div>
+              <div class="row" style="flex-wrap:wrap">
+                <button class="btn-ghost" data-act="create-shortcut" data-id="${esc(instId)}">${icon('window', 14)} 创建桌面快捷方式</button>
+                <span style="font-size:12px;color:var(--t3)">双击可直接启动此实例</span>
+              </div>
+            </div>
           </div>
-          <div>
-            <div style="font-size:13.5px;font-weight:700;margin-bottom:6px">桌面快捷方式</div>
-            <button class="btn-ghost" style="border-radius:12px;padding:8px 14px" data-act="create-shortcut" data-id="${esc(instId)}">${icon('window', 14)} 创建桌面快捷方式</button>
-            <div style="font-size:12px;color:var(--t3);margin-top:6px">在桌面创建可直接启动此实例的快捷方式。</div>
+          <div class="col" style="align-items:center;gap:8px;flex-shrink:0">
+            <div style="font-size:13px;font-weight:700;color:var(--t2)">实例图标</div>
+            <div class="glass-card specular-card interactive" style="width:84px;height:84px;border-radius:18px;display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden;color:var(--accent)" data-act="pick-inst-icon" title="点击更换自定义图标">
+              ${S.instIconDataUrl ? `<img src="${S.instIconDataUrl}" style="width:100%;height:100%;object-fit:cover" />` : icon('cube', 36)}
+            </div>
+            <button class="btn-ghost btn-sm" data-act="reset-inst-icon">恢复默认</button>
           </div>
         </div>
-        <div class="col" style="align-items:center;gap:8px;flex-shrink:0">
-          <div style="font-size:13.5px;font-weight:700">图标</div>
-          <div class="glass-card specular-card interactive" style="width:88px;height:88px;border-radius:20px;display:flex;align-items:center;justify-content:center;cursor:pointer;overflow:hidden;color:var(--accent)" data-act="pick-inst-icon" title="点击更换自定义图标">
-            ${S.instIconDataUrl ? `<img src="${S.instIconDataUrl}" style="width:100%;height:100%;object-fit:cover" />` : icon('cube', 38)}
+
+        <div class="settings-row col" style="align-items:stretch;gap:10px">
+          <div class="row-between">
+            <div>
+              <div style="font-size:14px;font-weight:700">游戏目录与版本隔离</div>
+              <div class="truncate" style="font-size:12px;color:var(--t3);margin-top:2px">${esc(maskPath(inst ? inst.version_dir : S.cfg.game_path, S.cfg.privacy_mode))}</div>
+            </div>
+            <button class="ios-switch ${S.cfg.version_isolation ? 'on' : ''}" data-act="toggle-isolation"></button>
           </div>
-          <button class="btn-ghost btn-sm" data-act="reset-inst-icon">恢复默认</button>
+          <div class="row" style="flex-wrap:wrap;gap:8px">
+            <button class="btn-ghost btn-sm" data-act="open-inst-folder" data-id="${esc(instId)}">${icon('folder', 13)} 打开实例目录</button>
+            <button class="btn-ghost btn-sm" data-act="open-clone" data-id="${esc(instId)}">${icon('copy', 13)} 克隆实例</button>
+            <button class="btn-ghost btn-sm" data-act="export-mrpack">${icon('upload', 13)} 导出 .mrpack 整合包</button>
+          </div>
+        </div>
+
+        <div class="settings-row col" style="align-items:stretch;gap:8px">
+          <div style="font-size:14px;font-weight:700">更新渠道</div>
+          <div class="filter-chip-group" data-seg="vs-channel">
+            <div class="seg-thumb chip-thumb"></div>
+            ${[['release', '正式版'], ['beta', 'Beta 测试版'], ['alpha', 'Alpha 测试版']].map(([k, l]) =>
+              `<button class="filter-chip ${ch === k ? 'active' : ''}" data-act="set-update-channel" data-val="${k}">${l}</button>`).join('')}
+          </div>
+          <div style="font-size:11.5px;color:var(--t3)">只有所选渠道的版本会被显示为可用更新。</div>
         </div>
       </div>
 
-      <div>
-        <div style="font-size:13.5px;font-weight:700;margin-bottom:4px">游戏目录</div>
-        <div style="font-size:12px;color:var(--t3);margin-bottom:8px">将一个独立的文件夹作为此实例的工作目录，互不干扰。</div>
-        <div class="glass-card-sm row-between" style="padding:11px 14px">
-          <span class="truncate flex-1" style="font-size:12.5px;color:var(--t2)">${esc(maskPath(inst ? inst.version_dir : S.cfg.game_path, S.cfg.privacy_mode))}</span>
-          <span style="font-size:12px;color:var(--t2);margin-right:6px">版本隔离</span>
-          <button class="ios-switch ${S.cfg.version_isolation ? 'on' : ''}" data-act="toggle-isolation"></button>
+      <div class="danger-zone-card">
+        <div class="flex-1" style="min-width:200px">
+          <div style="font-size:14px;font-weight:700;color:var(--danger)">删除此实例</div>
+          <div style="font-size:12px;color:var(--t3);margin-top:2px">永久删除该实例的版本文件夹及独立配置，删除前请确认重要存档已备份。</div>
         </div>
-        <div class="row" style="margin-top:10px;flex-wrap:wrap">
-          <button class="btn-ghost" data-act="open-inst-folder" data-id="${esc(instId)}">${icon('folder', 13)} 打开实例目录</button>
-          <button class="btn-ghost" data-act="open-clone" data-id="${esc(instId)}">${icon('copy', 13)} 克隆实例</button>
-          <button class="btn-ghost" data-act="export-mrpack">${icon('upload', 13)} 导出整合包</button>
-        </div>
-      </div>
-
-      <div>
-        <div style="font-size:13.5px;font-weight:700;margin-bottom:8px">更新渠道</div>
-        <div class="filter-chip-group" data-seg="vs-channel">
-          <div class="seg-thumb chip-thumb"></div>
-          ${[['release', '正式版'], ['beta', 'Beta 测试版'], ['alpha', 'Alpha 测试版']].map(([k, l]) =>
-            `<button class="filter-chip ${ch === k ? 'active' : ''}" data-act="set-update-channel" data-val="${k}">${l}</button>`).join('')}
-        </div>
-        <div style="font-size:11.5px;color:var(--t3);margin-top:6px">只有所选渠道的版本会被显示为可用更新。</div>
-      </div>
-
-      <div>
-        <div style="font-size:13.5px;font-weight:700;margin-bottom:4px">删除实例</div>
-        <div style="font-size:12px;color:var(--t3);margin-bottom:10px">永久删除该实例的版本文件夹及独立配置，删除前请确认重要存档已备份。</div>
         <button class="btn-danger" data-act="open-delete" data-id="${esc(instId)}">${icon('trash', 13)} 删除实例</button>
       </div>
     </div>`;
@@ -193,69 +199,97 @@ export function renderVsTabBody(S) {
       ['logs', '日志', counts.logs ?? 0],
     ];
     const sub = S.vsContentSub || 'mods';
+    const mq = (S.vsModSearch || '').trim().toLowerCase();
+    const filteredMods = S.mods.filter((m) =>
+      !mq || (m.display_name || '').toLowerCase().includes(mq) || (m.file_name || '').toLowerCase().includes(mq) || (m.loader || '').toLowerCase().includes(mq)
+    );
     const itemsHtml = sub === 'mods'
-      ? (S.mods.length
-        ? S.mods.map((m) => `
-            <div class="glass-card-sm specular-card row" style="padding:11px 14px;gap:10px">
+      ? (filteredMods.length
+        ? filteredMods.map((m) => {
+            const gv = Array.isArray(m.game_versions) && m.game_versions.length ? m.game_versions.slice(0, 2).join('/') : '';
+            const kb = m.size_kb != null ? Math.max(1, Number(m.size_kb)) : Math.max(1, Math.round((m.size_bytes || 0) / 1024));
+            const metaParts = [gv, m.version, `${kb} KB`, m.file_name].filter(Boolean).join(' · ');
+            return `<div class="glass-card-sm specular-card row" style="padding:11px 14px;gap:10px">
               <div class="flex-1 truncate">
                 <div class="row" style="gap:7px">
-                  <span style="font-weight:700;font-size:13.5px;color:${m.disabled ? 'var(--t3)' : 'var(--t1)'}">${esc(m.display_name)}</span>
+                  <span class="truncate" style="font-weight:700;font-size:13.5px;color:${m.disabled ? 'var(--t3)' : 'var(--t1)'}">${esc(m.display_name)}</span>
                   <span class="badge-accent">${esc(m.loader)}</span>
                   ${m.disabled ? '<span class="badge-neutral">已禁用</span>' : ''}
                 </div>
-                <div class="truncate" style="font-size:11.5px;color:var(--t3);margin-top:2px">${esc(m.mc_version || '')} · ${esc(m.version || '')} · ${Math.round((m.size_bytes || 0) / 1024)} KB · ${esc(m.file_name)}</div>
+                <div class="truncate" style="font-size:11.5px;color:var(--t3);margin-top:2px">${esc(metaParts)}</div>
               </div>
-              <button class="btn-ghost ${!m.disabled ? 'active' : ''}" style="padding:5px 12px;font-size:12px" data-act="toggle-content" data-path="${esc(m.path)}">${m.disabled ? '启用' : '禁用'}</button>
-              <button class="btn-danger" style="padding:5px 11px;font-size:12px" data-act="del-content" data-path="${esc(m.path)}">删除</button>
-            </div>`).join('')
+              <button class="btn-ghost btn-sm ${!m.disabled ? 'active' : ''}" data-act="toggle-content" data-path="${esc(m.path)}">${m.disabled ? '启用' : '禁用'}</button>
+              <button class="btn-danger btn-sm" data-act="del-content" data-path="${esc(m.path)}">删除</button>
+            </div>`;
+          }).join('')
         : `<div class="glass-card col" style="padding:36px 24px;align-items:center;text-align:center;gap:10px">
-             <div style="font-size:15px;font-weight:700">这个目录里还没有模组</div>
-             <div style="font-size:12px;color:var(--t3)">点右上角「添加内容」直接去资源站找，或把 .jar 拖进窗口即可安装。</div>
-             <button class="btn-primary" style="margin-top:4px;padding:8px 18px" data-act="nav" data-page="resources">${icon('plus', 14)} 去资源站挑选模组</button>
+             <div style="font-size:15px;font-weight:700">${S.mods.length ? '没有匹配的模组' : '这个目录里还没有模组'}</div>
+             <div style="font-size:12px;color:var(--t3)">${S.mods.length ? '试试清空搜索关键词。' : '点右上角「添加内容」直接去资源站找，或把 .jar 拖进窗口即可安装。'}</div>
+             ${!S.mods.length ? `<button class="btn-primary" style="margin-top:4px;padding:8px 18px" data-act="nav" data-page="resources">${icon('plus', 14)} 去资源站挑选模组</button>` : ''}
            </div>`)
       : (S.vsGenericContent.length
         ? S.vsGenericContent.map((it) => `
             <div class="glass-card-sm specular-card row" style="padding:11px 14px;gap:10px">
               <div class="flex-1 truncate">
-                <div class="row" style="gap:6px"><span style="font-weight:600;color:${it.disabled ? 'var(--t3)' : 'var(--t1)'}">${esc(it.name)}</span>${it.is_dir ? '<span class="badge-neutral">文件夹</span>' : ''}</div>
+                <div class="row" style="gap:6px"><span class="truncate" style="font-weight:600;color:${it.disabled ? 'var(--t3)' : 'var(--t1)'}">${esc(it.name)}</span>${it.is_dir ? '<span class="badge-neutral">文件夹</span>' : ''}</div>
                 <div style="font-size:11.5px;color:var(--t3)">${esc(it.detail)}</div>
               </div>
-              ${sub === 'logs' && it.name.endsWith('.log') ? `<button class="btn-primary" style="padding:5px 11px;font-size:11.5px" data-act="upload-file-mclogs" data-path="${esc(it.path)}">上传 mclo.gs</button>` : ''}
-              ${(sub === 'resourcepacks' || sub === 'shaderpacks') ? `<button class="btn-ghost ${!it.disabled ? 'active' : ''}" style="padding:5px 11px;font-size:11.5px" data-act="toggle-content" data-path="${esc(it.path)}">${it.disabled ? '启用' : '禁用'}</button>` : ''}
-              <button class="btn-danger" style="padding:5px 10px;font-size:11.5px" data-act="del-content" data-path="${esc(it.path)}">删除</button>
+              ${sub === 'logs' && (it.name.endsWith('.log') || it.name.endsWith('.txt')) ? `<button class="btn-primary btn-sm" data-act="upload-file-mclogs" data-path="${esc(it.path)}">上传 mclo.gs</button>` : ''}
+              ${(sub === 'resourcepacks' || sub === 'shaderpacks') ? `<button class="btn-ghost btn-sm ${!it.disabled ? 'active' : ''}" data-act="toggle-content" data-path="${esc(it.path)}">${it.disabled ? '启用' : '禁用'}</button>` : ''}
+              <button class="btn-danger btn-sm" data-act="del-content" data-path="${esc(it.path)}">删除</button>
             </div>`).join('')
         : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">该目录目前为空。</div>`);
 
     return `<div class="col" style="gap:12px">
-      <div class="seg-control" data-seg="vs-sub" style="width:fit-content">
-        <div class="seg-thumb"></div>
-        ${subs.map(([k, l, cnt]) => `<button class="seg-btn ${sub === k ? 'active' : ''}" data-act="vs-sub" data-val="${k}">${l} · ${cnt}</button>`).join('')}
+      <div class="vs-sub-scroll">
+        <div class="seg-control" data-seg="vs-sub" style="width:fit-content">
+          <div class="seg-thumb"></div>
+          ${subs.map(([k, l, cnt]) => `<button class="seg-btn ${sub === k ? 'active' : ''}" data-act="vs-sub" data-val="${k}">${l} · ${cnt}</button>`).join('')}
+        </div>
       </div>
       <div class="row-between" style="flex-wrap:wrap;gap:8px">
-        <span style="font-size:14.5px;font-weight:700">${subs.find(([k]) => k === sub)?.[1] || ''}管理</span>
-        <div class="row">
-          ${sub === 'mods' ? `<button class="btn-ghost active" data-act="check-mod-updates" ${S.modUpdating ? 'disabled' : ''}>${S.modUpdating ? '检查更新中...' : '检查 Mod 更新'}</button>` : ''}
+        <div class="row" style="gap:10px;flex-wrap:wrap">
+          <span style="font-size:14.5px;font-weight:700">${subs.find(([k]) => k === sub)?.[1] || ''}管理</span>
+          ${sub === 'mods' && S.mods.length ? `<div class="search-box sm pill" style="width:190px"><span style="color:var(--t3);display:flex">${icon('search', 13)}</span><input placeholder="搜索模组…" value="${esc(S.vsModSearch || '')}" data-bind="vsModSearch" /></div>` : ''}
+        </div>
+        <div class="row" style="flex-wrap:wrap">
+          ${sub === 'mods' ? `<button class="btn-ghost" data-act="check-mod-updates" ${S.modUpdating ? 'disabled' : ''}>${icon('refresh', 13)} ${S.modUpdating ? '检查更新中...' : '检查 Mod 更新'}</button>` : ''}
           <button class="btn-ghost" data-act="open-active-folder">${icon('folder', 13)} 打开文件夹</button>
           <button class="btn-ghost" data-act="refresh-vs-content">${icon('refresh', 13)} 刷新</button>
           <button class="btn-primary" style="padding:7px 15px;font-size:12px" data-act="nav" data-page="resources">${icon('plus', 13)} 添加内容</button>
         </div>
       </div>
-      <div class="col" style="gap:8px" data-stagger-host>${itemsHtml}</div>
+      <div class="col" style="gap:8px" id="vs-mods-list-slot" data-stagger-host>${itemsHtml}</div>
     </div>`;
   }
 
   if (tab === 'window') {
+    const customWin = !!prof.custom_window;
+    const fsVal = customWin ? !!prof.fullscreen : !!S.cfg.window_fullscreen;
+    const maxVal = customWin ? !!prof.maximize : !!S.cfg.window_maximize;
+    const wVal = customWin ? (prof.width || 854) : (S.cfg.window_width || 854);
+    const hVal = customWin ? (prof.height || 480) : (S.cfg.window_height || 480);
+    const tVal = customWin ? (prof.window_title || '') : (S.cfg.window_title || '');
     return `<div class="col" style="gap:14px">
-      <div style="font-size:16px;font-weight:700">游戏窗口设置</div>
+      <div class="row-between">
+        <div style="font-size:16px;font-weight:700">游戏窗口设置</div>
+        <button class="ios-check ${customWin ? 'on' : ''}" data-act="toggle-vs-prof" data-key="custom_window">
+          <span class="ios-check-box">${customWin ? icon('check', 12) : ''}</span>
+          <span>独立覆盖全局窗口配置</span>
+        </button>
+      </div>
       <div class="settings-group-card">
-        <div class="settings-row row-between"><span style="font-weight:600">全屏启动</span><button class="ios-switch ${S.cfg.window_fullscreen ? 'on' : ''}" data-act="toggle-vs-fullscreen"></button></div>
-        <div class="settings-row row-between"><span style="font-weight:600">启动后自动最大化</span><button class="ios-switch ${S.cfg.window_maximize ? 'on' : ''}" data-act="toggle-vs-maximize"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">全屏启动</span><button class="ios-switch ${fsVal ? 'on' : ''}" data-act="toggle-vs-prof" data-key="fullscreen"></button></div>
+        <div class="settings-row row-between"><span style="font-weight:600">启动后自动最大化</span><button class="ios-switch ${maxVal ? 'on' : ''}" data-act="toggle-vs-prof" data-key="maximize"></button></div>
+        <div class="settings-row" style="gap:12px;flex-wrap:wrap">
+          <div class="flex-1" style="min-width:120px"><div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">窗口宽度 (px)</div><input class="glass-input" style="width:100%" value="${esc(wVal)}" data-pbind="width" /></div>
+          <div class="flex-1" style="min-width:120px"><div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">窗口高度 (px)</div><input class="glass-input" style="width:100%" value="${esc(hVal)}" data-pbind="height" /></div>
+        </div>
+        <div class="settings-row col" style="align-items:stretch;gap:6px">
+          <div style="font-size:12px;font-weight:600;color:var(--t2)">自定义游戏窗口标题</div>
+          <input class="glass-input" style="width:100%" placeholder="留空使用 Minecraft 默认标题" value="${esc(tVal)}" data-pbind="window_title" />
+        </div>
       </div>
-      <div class="row" style="gap:12px">
-        <div class="flex-1"><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">窗口宽度</div><input class="glass-input" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.window_width)}" data-bind="window_width" /></div>
-        <div class="flex-1"><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">窗口高度</div><input class="glass-input" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.window_height)}" data-bind="window_height" /></div>
-      </div>
-      <div><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">自定义游戏窗口标题</div><input class="glass-input" style="width:100%;background:var(--glass-card)" placeholder="留空使用 Minecraft 默认标题" value="${esc(S.cfg.window_title)}" data-bind="window_title" /></div>
     </div>`;
   }
 
@@ -263,92 +297,123 @@ export function renderVsTabBody(S) {
     const totalMb = Math.max(4096, S.totalRamMb || 16384);
     const usedMb = Math.min(totalMb, S.usedRamMb || 4096);
     const maxSlider = Math.max(8192, Math.min(32768, totalMb));
-    const allocMb = Math.max(1024, Math.min(maxSlider, Number(S.cfg.max_ram_mb) || 4096));
+    const customJavaOn = !!prof.custom_java;
+    const customMemOn = !!prof.custom_memory;
+    const effJava = customJavaOn ? (prof.java_path || '') : (S.cfg.java_path || '');
+    const allocMb = Math.max(1024, Math.min(maxSlider, Number(customMemOn ? (prof.max_ram_mb || 4096) : (S.cfg.max_ram_mb || 4096)) || 4096));
     const usedPct = Math.min(82, (usedMb / totalMb) * 100);
     const allocPct = Math.min(100 - usedPct, (allocMb / totalMb) * 100);
-    const customJavaOn = prof.custom_java !== false && !!(S.cfg.java_path || '').trim();
-    const customMemOn = prof.custom_memory !== false;
+    const reqJava = inst ? inst.required_java : 21;
+    const effJvmArgs = prof.custom_jvm_args ? (prof.jvm_args || '') : (S.cfg.extra_jvm_args || '');
 
     return `<div class="col" style="gap:16px">
-      <div class="col" style="gap:10px">
-        <div style="font-size:15px;font-weight:700">Java 安装</div>
-        <button class="ios-check ${customJavaOn ? 'on' : ''}" data-act="toggle-vs-custom-java">
-          <span class="ios-check-box">${customJavaOn ? icon('check', 12) : ''}</span>
-          <span>为此实例使用自定义 Java</span>
-        </button>
-        <div class="row" style="gap:8px">
-          <input class="glass-input flex-1 mono" style="background:var(--glass-card);font-size:12px" value="${esc(S.cfg.java_path || '')}" placeholder="自动匹配最佳本机 Java 运行时..." data-bind="java_path" />
-          <button class="btn-ghost" data-act="auto-match-java">自动匹配</button>
-          <button class="btn-ghost" data-act="browse-java">浏览...</button>
-        </div>
-        <div class="col" style="gap:6px">
-          ${S.javas.map((j) => {
-            const cur = (S.cfg.java_path || '').toLowerCase() === (j.path || '').toLowerCase();
-            return `<button class="glass-card-sm row-between" style="padding:8px 12px;cursor:pointer;${cur ? 'background:var(--accent-soft);border-color:var(--accent-border)' : ''}" data-act="select-java" data-path="${esc(j.path)}">
-              <span class="truncate" style="font-size:12.5px;font-weight:${cur ? 700 : 500}">Java ${j.major}${j.version ? ` (${esc(j.version)})` : ''} · ${esc(j.path)}</span>
-              ${cur ? '<span class="badge-accent">当前</span>' : ''}
-            </button>`;
-          }).join('') || '<div style="font-size:12px;color:var(--t3)">未检测到本机 Java，可使用下方 Adoptium 一键下载</div>'}
-        </div>
-        <div class="row" style="flex-wrap:wrap;gap:6px">
-          <span style="font-size:12px;color:var(--t3)">一键下载 Adoptium JRE：</span>
-          ${[8, 17, 21, 25].map((m) => `<button class="btn-ghost" style="padding:5px 11px;font-size:12px" data-act="install-adoptium" data-val="${m}" ${S.adoptiumInstalling ? 'disabled' : ''}>${S.adoptiumInstalling === m ? `下载 JRE ${m}...` : `JRE ${m}`}</button>`).join('')}
-        </div>
-      </div>
-
-      <div class="divider"></div>
-
-      <div class="col" style="gap:10px">
-        <div style="font-size:15px;font-weight:700">内存分配</div>
-        <button class="ios-check ${customMemOn ? 'on' : ''}" data-act="toggle-vs-custom-mem">
-          <span class="ios-check-box">${customMemOn ? icon('check', 12) : ''}</span>
-          <span>自定义内存分配</span>
-        </button>
-        <div class="glass-card-sm col" style="padding:14px 16px;gap:10px">
-          <div class="row-between" style="font-size:12px;color:var(--t2)">
-            <span>已使用内存 <b>${(usedMb / 1024).toFixed(1)} GB</b> / ${(totalMb / 1024).toFixed(1)} GB</span>
-            <span style="color:var(--accent);font-weight:700" id="vs-ram-alloc-gb">游戏分配 ${(allocMb / 1024).toFixed(1)} GB</span>
+      <div class="settings-group-card">
+        <div class="settings-row col" style="align-items:stretch;gap:11px">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div class="row" style="gap:8px"><span style="font-size:15px;font-weight:700">Java 运行时</span><span class="badge-info">需 Java ${reqJava}+</span></div>
+            <button class="ios-check ${customJavaOn ? 'on' : ''}" data-act="toggle-vs-prof" data-key="custom_java">
+              <span class="ios-check-box">${customJavaOn ? icon('check', 12) : ''}</span>
+              <span>为此实例单独指定 Java</span>
+            </button>
           </div>
-          <div class="ram-bar-track">
-            <div class="ram-bar-used" style="width:${usedPct.toFixed(1)}%"></div>
-            <div class="ram-bar-alloc" id="vs-ram-alloc-bar" style="width:${allocPct.toFixed(1)}%"></div>
+          <div class="row" style="gap:8px">
+            <input class="glass-input flex-1 mono" style="font-size:12px" value="${esc(maskPath(effJava, S.cfg.privacy_mode))}" placeholder="留空将自动匹配最佳本机 Java 运行时..." data-pbind="java_path" ${S.cfg.privacy_mode ? 'readonly' : ''} />
+            <button class="btn-ghost" data-act="auto-match-java">自动匹配</button>
+            <button class="btn-ghost" data-act="browse-java">浏览...</button>
           </div>
-          <div class="row" style="gap:12px">
-            <input type="range" class="glass-slider flex-1" min="1024" max="${maxSlider}" step="256" value="${allocMb}" style="--pct:${sliderPct(allocMb, 1024, maxSlider)}" data-slider="max_ram_mb" />
-            <div class="row" style="gap:4px">
-              <input class="glass-input mono" id="vs-ram-num-input" style="width:76px;padding:5px 9px;text-align:right;font-size:12.5px" value="${allocMb}" data-bind="max_ram_mb" />
-              <span style="font-size:12px;color:var(--t3)">MB</span>
+          <div class="col" style="gap:6px">
+            ${S.javas.map((j) => {
+              const cur = effJava.toLowerCase() === (j.path || '').toLowerCase() && !!effJava;
+              const isRec = j.major === reqJava;
+              const verText = j.version_raw || j.version || '';
+              return `<button class="java-row-card ${cur ? 'active' : ''}" data-act="select-java" data-path="${esc(j.path)}">
+                <div class="flex-1 truncate">
+                  <div class="row" style="gap:6px">
+                    <span style="font-size:13px;font-weight:${cur ? 700 : 600}">Java ${j.major}${j.vendor ? ` · ${esc(j.vendor)}` : ''}</span>
+                    ${verText ? `<span class="badge-neutral">${esc(trunc(verText, 24))}</span>` : ''}
+                    ${isRec ? '<span class="badge-info">推荐</span>' : ''}
+                  </div>
+                  <div class="truncate mono" style="font-size:11px;color:var(--t3);margin-top:3px">${esc(maskPath(j.path, S.cfg.privacy_mode))}</div>
+                </div>
+                ${cur ? '<span class="badge-accent">当前</span>' : ''}
+              </button>`;
+            }).join('') || '<div style="font-size:12px;color:var(--t3)">未检测到本机 Java，可使用下方 Adoptium 一键下载</div>'}
+          </div>
+          <div class="row" style="flex-wrap:wrap;gap:6px;padding-top:2px">
+            <span style="font-size:12px;color:var(--t3)">一键下载 Adoptium JRE：</span>
+            ${[8, 17, 21, 25].map((m) => `<button class="btn-ghost btn-sm" data-act="install-adoptium" data-val="${m}" ${S.adoptiumInstalling ? 'disabled' : ''}>${S.adoptiumInstalling === m ? `下载 JRE ${m}...` : `JRE ${m}`}</button>`).join('')}
+          </div>
+        </div>
+
+        <div class="settings-row col" style="align-items:stretch;gap:10px">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <span style="font-size:15px;font-weight:700">内存分配</span>
+            <button class="ios-check ${customMemOn ? 'on' : ''}" data-act="toggle-vs-prof" data-key="custom_memory">
+              <span class="ios-check-box">${customMemOn ? icon('check', 12) : ''}</span>
+              <span>为此实例独立分配内存</span>
+            </button>
+          </div>
+          <div class="inset-card col" style="padding:13px 15px;gap:10px">
+            <div class="row-between" style="font-size:12px;color:var(--t2)">
+              <span>系统已用 <b>${(usedMb / 1024).toFixed(1)} GB</b> / ${(totalMb / 1024).toFixed(1)} GB</span>
+              <span style="color:var(--accent);font-weight:700" id="vs-ram-alloc-gb">游戏分配 ${(allocMb / 1024).toFixed(1)} GB</span>
+            </div>
+            <div class="ram-bar-track">
+              <div class="ram-bar-used" style="width:${usedPct.toFixed(1)}%"></div>
+              <div class="ram-bar-alloc" id="vs-ram-alloc-bar" style="width:${allocPct.toFixed(1)}%"></div>
+            </div>
+            <div class="row" style="gap:12px">
+              <input type="range" class="glass-slider flex-1" min="1024" max="${maxSlider}" step="256" value="${allocMb}" style="--pct:${sliderPct(allocMb, 1024, maxSlider)}" data-slider="vs_max_ram_mb" />
+              <div class="row" style="gap:4px">
+                <input class="glass-input mono" id="vs-ram-num-input" style="width:76px;padding:5px 9px;text-align:right;font-size:12.5px" value="${allocMb}" data-pbind="max_ram_mb" />
+                <span style="font-size:12px;color:var(--t3)">MB</span>
+              </div>
             </div>
           </div>
         </div>
-      </div>
 
-      <div class="divider"></div>
-
-      <div class="col" style="gap:10px">
-        <div class="row-between"><span style="font-size:14px;font-weight:700">Java 参数与 GC 优化</span><button class="btn-ghost" style="padding:4px 11px;font-size:11.5px" data-act="cycle-jvm-preset">切换优化预设</button></div>
-        <div class="glass-card-sm row-between" style="padding:11px 14px">
-          <span style="font-size:13px;font-weight:600">Java 21+ 分代 ZGC 低延迟垃圾回收</span>
-          <button class="ios-switch ${S.cfg.use_generational_zgc ? 'on' : ''}" data-act="toggle-zgc"></button>
+        <div class="settings-row col" style="align-items:stretch;gap:10px">
+          <div class="row-between"><span style="font-size:14px;font-weight:700">Java 参数与 GC 优化</span><button class="btn-ghost btn-sm" data-act="cycle-jvm-preset">切换优化预设</button></div>
+          <div class="inset-card row-between" style="padding:10px 14px">
+            <span style="font-size:13px;font-weight:600">Java 21+ 分代 ZGC 低延迟垃圾回收</span>
+            <button class="ios-switch ${S.cfg.use_generational_zgc ? 'on' : ''}" data-act="toggle-zgc"></button>
+          </div>
+          <input class="glass-input mono" style="width:100%" placeholder="附加 JVM 参数，如 -XX:+UseG1GC ..." value="${esc(effJvmArgs)}" data-pbind="jvm_args" />
         </div>
-        <input class="glass-input mono" style="width:100%;background:var(--glass-card)" placeholder="附加 JVM 参数，如 -XX:+UseG1GC ..." value="${esc(S.cfg.extra_jvm_args)}" data-bind="extra_jvm_args" />
       </div>
     </div>`;
   }
 
+  const effEnv = prof.custom_env_vars ? (prof.env_vars || '') : (S.cfg.env_vars || '');
+  const effPre = prof.custom_hooks ? (prof.pre_launch_cmd || '') : (S.cfg.pre_launch_cmd || '');
+  const effPost = prof.custom_hooks ? (prof.post_exit_cmd || '') : (S.cfg.post_exit_cmd || '');
+  const effTimeout = prof.custom_hooks ? (prof.hook_timeout_secs || 60) : (S.cfg.hook_timeout_secs || 60);
+  const effGameArgs = prof.extra_game_args || S.cfg.extra_game_args || '';
+
   return `<div class="col" style="gap:14px">
     <div style="font-size:16px;font-weight:700">启动钩子、环境变量与高级选项</div>
-    <div><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">自定义环境变量 (KEY=VALUE;KEY2=VALUE2)</div><input class="glass-input mono" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.env_vars)}" data-bind="env_vars" /></div>
-    <div><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">启动前命令 (Pre-launch Hook)</div><input class="glass-input mono" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.pre_launch_cmd)}" data-bind="pre_launch_cmd" /></div>
-    <div><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">退出后命令 (Post-exit Hook)</div><input class="glass-input mono" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.post_exit_cmd)}" data-bind="post_exit_cmd" /></div>
-    <div class="row" style="gap:12px">
-      <div style="width:160px"><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">钩子超时 (秒)</div><input class="glass-input" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.hook_timeout_secs)}" data-bind="hook_timeout_secs" /></div>
-      <div class="flex-1"><div style="font-size:12.5px;font-weight:600;color:var(--t2);margin-bottom:5px">附加游戏参数</div><input class="glass-input mono" style="width:100%;background:var(--glass-card)" value="${esc(S.cfg.extra_game_args)}" data-bind="extra_game_args" /></div>
+    <div class="settings-group-card">
+      <div class="settings-row col" style="align-items:stretch;gap:6px">
+        <div style="font-size:12.5px;font-weight:600;color:var(--t2)">自定义环境变量 (KEY=VALUE;KEY2=VALUE2)</div>
+        <input class="glass-input mono" style="width:100%" placeholder="如 MESA_GL_VERSION_OVERRIDE=4.6" value="${esc(effEnv)}" data-pbind="env_vars" />
+      </div>
+      <div class="settings-row col" style="align-items:stretch;gap:6px">
+        <div style="font-size:12.5px;font-weight:600;color:var(--t2)">启动前命令 (Pre-launch Hook)</div>
+        <input class="glass-input mono" style="width:100%" placeholder="在启动 Minecraft 前执行的 Shell 命令" value="${esc(effPre)}" data-pbind="pre_launch_cmd" />
+      </div>
+      <div class="settings-row col" style="align-items:stretch;gap:6px">
+        <div style="font-size:12.5px;font-weight:600;color:var(--t2)">退出后命令 (Post-exit Hook)</div>
+        <input class="glass-input mono" style="width:100%" placeholder="游戏退出后执行的清理或备份命令" value="${esc(effPost)}" data-pbind="post_exit_cmd" />
+      </div>
+      <div class="settings-row" style="gap:12px;flex-wrap:wrap">
+        <div style="width:150px"><div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">钩子超时 (秒)</div><input class="glass-input" style="width:100%" value="${esc(effTimeout)}" data-pbind="hook_timeout_secs" /></div>
+        <div class="flex-1" style="min-width:180px"><div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">附加游戏参数</div><input class="glass-input mono" style="width:100%" placeholder="如 --demo 或自定义参数" value="${esc(effGameArgs)}" data-pbind="extra_game_args" /></div>
+      </div>
     </div>
     <div class="settings-group-card">
-      <div class="settings-row row-between"><span style="font-weight:600">忽略 Java 版本不匹配警告</span><button class="ios-switch ${S.cfg.ignore_java_warning ? 'on' : ''}" data-act="toggle-ignore-java"></button></div>
-      <div class="settings-row row-between"><span style="font-weight:600">跳过资源与库完整性校验</span><button class="ios-switch ${S.cfg.skip_integrity_check ? 'on' : ''}" data-act="toggle-skip-integrity"></button></div>
-      <div class="settings-row row-between"><span style="font-weight:600">禁止此实例自动检查 Mod 更新</span><button class="ios-switch ${S.cfg.disable_mod_update_check ? 'on' : ''}" data-act="toggle-disable-mod-upd"></button></div>
+      <div class="settings-row row-between"><span style="font-weight:600">忽略 Java 版本不匹配警告</span><button class="ios-switch ${prof.ignore_java_warning ? 'on' : ''}" data-act="toggle-vs-prof" data-key="ignore_java_warning"></button></div>
+      <div class="settings-row row-between"><span style="font-weight:600">跳过资源与库完整性校验</span><button class="ios-switch ${prof.skip_integrity_check ? 'on' : ''}" data-act="toggle-vs-prof" data-key="skip_integrity_check"></button></div>
+      <div class="settings-row row-between"><span style="font-weight:600">禁止此实例自动检查 Mod 更新</span><button class="ios-switch ${prof.disable_mod_update_check ? 'on' : ''}" data-act="toggle-vs-prof" data-key="disable_mod_update_check"></button></div>
     </div>
   </div>`;
 }
@@ -399,35 +464,58 @@ export function renderLaunchLogLines(S) {
     if (S.logErrorOnly && !low.includes('error') && !low.includes('exception') && !low.includes('warn') && !low.includes('fatal')) return false;
     return !q || low.includes(q);
   });
-  return filtered.slice(-400).map((line) => {
+  return filtered.slice(-500).map((line) => {
     const low = line.toLowerCase();
-    const col = (low.includes('error') || low.includes('exception') || low.includes('fatal'))
-      ? 'var(--danger)' : low.includes('warn') ? 'var(--warning)' : 'var(--t1)';
-    return `<div style="color:${col};white-space:pre-wrap;word-break:break-all">${esc(line)}</div>`;
-  }).join('') || '<div style="color:var(--t3)">暂无匹配日志</div>';
+    const cls = (low.includes('[error]') || low.includes('exception') || low.includes('fatal') || low.includes('error:'))
+      ? 'lvl-err'
+      : low.includes('warn')
+        ? 'lvl-warn'
+        : low.includes('[exit]')
+          ? 'lvl-exit'
+          : low.includes('[status]') || low.includes('[tsuru]')
+            ? 'lvl-status'
+            : '';
+    return `<div class="log-line ${cls}">${esc(line)}</div>`;
+  }).join('') || '<div style="color:#64748B">暂无匹配日志，启动游戏实例后将实时输出标准日志流…</div>';
 }
 
 export function renderLaunchLog(S) {
-  return `<div class="page-pad" style="height:100%;display:flex;flex-direction:column">
+  return `<div class="page-pad" style="height:100%;display:flex;flex-direction:column;gap:12px">
     <div class="row-between" style="flex-wrap:wrap;gap:8px">
       <div class="row" style="gap:10px">
         <button class="btn-circle" style="width:34px;height:34px" data-act="nav-back">${icon('arrowLeft', 14)}</button>
-        <span style="font-size:17px;font-weight:700">实时启动日志 · 共 ${S.launchLogs.length} 条</span>
+        <div>
+          <div style="font-size:18px;font-weight:700">实时启动日志</div>
+          <div style="font-size:11.5px;color:var(--t3)" id="log-count-sub">共 ${S.launchLogs.length} 行 · ${S.runningPid ? `进程运行中 (PID ${S.runningPid})` : '等待启动实例'}</div>
+        </div>
       </div>
-      <div class="row" style="flex-wrap:wrap">
-        <button class="btn-primary" style="padding:6px 14px;font-size:12px" data-act="upload-live-mclogs">上传 mclo.gs (自动脱敏)</button>
-        <button class="btn-ghost" data-act="copy-live-logs">复制全部</button>
-        <button class="btn-ghost" data-act="save-live-logs">保存日志</button>
-        <button class="btn-ghost" data-act="open-logs-dir">日志目录</button>
-        <button class="btn-danger" data-act="clear-live-logs">清空</button>
+      <div class="row" style="flex-wrap:wrap;gap:7px">
+        <button class="btn-primary" style="padding:7px 14px;font-size:12px" data-act="upload-live-mclogs">${icon('upload', 13)} 上传 mclo.gs (脱敏)</button>
+        <button class="btn-ghost btn-sm" data-act="copy-live-logs">${icon('copy', 12)} 复制</button>
+        <button class="btn-ghost btn-sm" data-act="save-live-logs">保存</button>
+        <button class="btn-ghost btn-sm" data-act="open-logs-dir">目录</button>
+        <button class="btn-danger btn-sm" data-act="clear-live-logs">清空</button>
       </div>
     </div>
-    <div class="row">
-      <input class="glass-input pill flex-1" placeholder="搜索日志关键词 (如 Exception、Mixin、Mod ID)..." value="${esc(S.logSearch)}" data-bind="logSearch" />
-      <button class="btn-ghost ${S.logErrorOnly ? 'active' : ''}" data-act="toggle-log-err-only">仅看错误/警告：${S.logErrorOnly ? '开' : '关'}</button>
+    <div class="row" style="gap:8px;flex-wrap:wrap">
+      <div class="search-box sm pill flex-1" style="min-width:200px">
+        <span style="color:var(--t3);display:flex">${icon('search', 14)}</span>
+        <input placeholder="搜索日志关键词 (如 Exception、Mixin、Mod ID)..." value="${esc(S.logSearch)}" data-bind="logSearch" />
+      </div>
+      <button class="btn-ghost btn-sm ${S.logErrorOnly ? 'active' : ''}" data-act="toggle-log-err-only">仅看错误/警告：${S.logErrorOnly ? '开' : '关'}</button>
+      <button class="btn-ghost btn-sm ${S.logAutoScroll !== false ? 'active' : ''}" data-act="toggle-log-autoscroll">自动滚底：${S.logAutoScroll !== false ? '开' : '关'}</button>
     </div>
-    <div id="live-log-box" class="glass-card mono flex-1" style="padding:14px 16px;overflow-y:auto;font-size:12px;line-height:1.6;user-select:text">
-      ${renderLaunchLogLines(S)}
+    <div class="log-console flex-1" style="min-height:0">
+      <div class="log-console-head">
+        <div class="row" style="gap:10px">
+          <span class="log-dots"><i style="background:#EF4444"></i><i style="background:#F59E0B"></i><i style="background:#22C55E"></i></span>
+          <span class="mono">latest_launch_rs.log</span>
+        </div>
+        <span class="mono">${S.runningPid ? `PID ${S.runningPid}` : 'IDLE'}</span>
+      </div>
+      <div id="live-log-box" class="mono flex-1" style="padding:12px 16px;overflow-y:auto;font-size:12px;line-height:1.65;user-select:text">
+        ${renderLaunchLogLines(S)}
+      </div>
     </div>
   </div>`;
 }
@@ -437,7 +525,7 @@ export function renderLaunchLog(S) {
 export function renderDefaultRightDrawer(S) {
   const accounts = S.cfg.accounts || [];
   const hasAcc = accounts.length > 0;
-  const user = S.cfg.privacy_mode ? 'Player' : (hasAcc ? (S.cfg.username || 'Player') : '未登录');
+  const user = !hasAcc ? '未登录' : (S.cfg.privacy_mode ? 'Player' : (S.cfg.username || 'Player'));
   const rawUuid = (S.cfg.account_uuid || '').trim();
   const uuidTail = rawUuid ? rawUuid.slice(-4) : '';
   const subAccText = hasAcc && rawUuid

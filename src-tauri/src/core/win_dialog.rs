@@ -1,13 +1,50 @@
 use std::path::PathBuf;
 use std::process::Command;
 
-/// Opens a native Windows file picker dialog (runs asynchronously off UI thread, zero external crates).
+#[cfg(windows)]
+extern "system" {
+    fn ShellExecuteW(
+        hwnd: *mut core::ffi::c_void,
+        lp_operation: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show_cmd: i32,
+    ) -> isize;
+}
+
+/// Opens any URL, file, or folder via Win32 ShellExecuteW (no cmd.exe `&` truncation or console flash!).
+pub fn shell_open(target: &str) {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let op: Vec<u16> = std::ffi::OsStr::new("open").encode_wide().chain(Some(0)).collect();
+        let file: Vec<u16> = std::ffi::OsStr::new(trimmed).encode_wide().chain(Some(0)).collect();
+        unsafe {
+            ShellExecuteW(
+                core::ptr::null_mut(),
+                op.as_ptr(),
+                file.as_ptr(),
+                core::ptr::null(),
+                core::ptr::null(),
+                1, // SW_SHOWNORMAL
+            );
+        }
+    }
+}
+
+/// Opens a native Windows file picker dialog (UTF-8 stdout safe for Chinese paths).
 pub fn pick_file(title: &str, filter: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
 
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName System.Windows.Forms; \
          $d = New-Object System.Windows.Forms.OpenFileDialog; \
          $d.Title = '{}'; $d.Filter = '{}'; \
          if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}",
@@ -23,13 +60,14 @@ pub fn pick_file(title: &str, filter: &str) -> Option<PathBuf> {
     if line.is_empty() { None } else { Some(PathBuf::from(line)) }
 }
 
-/// Opens a native Windows folder browser dialog.
+/// Opens a native Windows folder browser dialog (UTF-8 stdout safe for Chinese paths).
 pub fn pick_folder(description: &str) -> Option<PathBuf> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
 
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName System.Windows.Forms; \
          $d = New-Object System.Windows.Forms.FolderBrowserDialog; \
          $d.Description = '{}'; \
          if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.SelectedPath }}",
@@ -67,15 +105,18 @@ pub fn create_desktop_shortcut(instance_id: &str) -> Result<String, String> {
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
     let script = format!(
-        "$ws = New-Object -ComObject WScript.Shell; \
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         $ws = New-Object -ComObject WScript.Shell; \
          $desk = [Environment]::GetFolderPath('Desktop'); \
          $lnk = $ws.CreateShortcut((Join-Path $desk 'Tsuru - {}.lnk')); \
          $lnk.TargetPath = '{}'; \
+         $lnk.WorkingDirectory = '{}'; \
          $lnk.Arguments = '--launch \"{}\"'; \
          $lnk.Save(); Write-Output $lnk.FullName",
         safe_name.replace('\'', "''"),
         exe.to_string_lossy().replace('\'', "''"),
-        instance_id.replace('"', "")
+        exe.parent().map(|p| p.to_string_lossy().to_string()).unwrap_or_default().replace('\'', "''"),
+        instance_id.replace('"', "").replace('\'', "''")
     );
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-Command", &script]);
@@ -99,7 +140,8 @@ pub fn create_custom_shortcut(name: &str, target: &str, args: &str) -> Result<St
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
     let script = format!(
-        "$ws = New-Object -ComObject WScript.Shell; \
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         $ws = New-Object -ComObject WScript.Shell; \
          $desk = [Environment]::GetFolderPath('Desktop'); \
          $lnk = $ws.CreateShortcut((Join-Path $desk '{}.lnk')); \
          $lnk.TargetPath = '{}'; \
@@ -127,7 +169,8 @@ pub fn save_file(title: &str, filter: &str, default_name: &str) -> Option<PathBu
     use std::os::windows::process::CommandExt;
 
     let script = format!(
-        "Add-Type -AssemblyName System.Windows.Forms; \
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName System.Windows.Forms; \
          $d = New-Object System.Windows.Forms.SaveFileDialog; \
          $d.Title = '{}'; $d.Filter = '{}'; $d.FileName = '{}'; \
          if ($d.ShowDialog() -eq 'OK') {{ Write-Output $d.FileName }}",
@@ -144,14 +187,17 @@ pub fn save_file(title: &str, filter: &str, default_name: &str) -> Option<PathBu
     if line.is_empty() { None } else { Some(PathBuf::from(line)) }
 }
 
-/// Moves a file to Windows Recycle Bin safely (1:1 with WPF `SkinService.DeleteToRecycleBin`).
+/// Moves a file or directory to Windows Recycle Bin safely (1:1 with WPF `SkinService.DeleteToRecycleBin`).
 pub fn delete_to_recycle_bin(path: &std::path::Path) -> Result<(), String> {
     #[cfg(windows)]
     use std::os::windows::process::CommandExt;
 
+    let method = if path.is_dir() { "DeleteDirectory" } else { "DeleteFile" };
     let script = format!(
-        "Add-Type -AssemblyName Microsoft.VisualBasic; \
-         [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+         Add-Type -AssemblyName Microsoft.VisualBasic; \
+         [Microsoft.VisualBasic.FileIO.FileSystem]::{}('{}', 'OnlyErrorDialogs', 'SendToRecycleBin')",
+        method,
         path.to_string_lossy().replace('\'', "''")
     );
     let mut cmd = Command::new("powershell");
@@ -161,14 +207,14 @@ pub fn delete_to_recycle_bin(path: &std::path::Path) -> Result<(), String> {
     let out = cmd.output().map_err(|e| e.to_string())?;
     if out.status.success() {
         Ok(())
+    } else if path.is_dir() {
+        std::fs::remove_dir_all(path).map_err(|e| e.to_string())
     } else {
         std::fs::remove_file(path).map_err(|e| e.to_string())
     }
 }
 
-/// Opens a file with the system's default associated application (e.g. "编辑皮肤" opens PNG in default editor).
+/// Opens a file with the system's default associated application via Win32 ShellExecuteW.
 pub fn open_with_default_app(path: &std::path::Path) {
-    let _ = Command::new("cmd")
-        .args(["/C", "start", "", &path.to_string_lossy()])
-        .spawn();
+    shell_open(&path.to_string_lossy());
 }

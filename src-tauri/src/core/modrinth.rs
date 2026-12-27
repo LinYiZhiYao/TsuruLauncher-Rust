@@ -160,15 +160,29 @@ pub struct ProjectVersion {
 pub fn build_http_client() -> Client {
     Client::builder()
         .user_agent("TsuruLauncher-Rust/1.2.0 (+https://github.com/linyizhiyao/TsuruLauncher-Rust)")
-        .timeout(Duration::from_secs(14))
+        .connect_timeout(Duration::from_secs(8))
+        .timeout(Duration::from_secs(20))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+/// Long-running download client (connect + read timeout, no short total cap for large JARs/modpacks!).
+pub fn build_download_client() -> Client {
+    Client::builder()
+        .user_agent("TsuruLauncher-Rust/1.2.0 (+https://github.com/linyizhiyao/TsuruLauncher-Rust)")
+        .connect_timeout(Duration::from_secs(15))
+        .read_timeout(Duration::from_secs(45))
         .build()
         .unwrap_or_else(|_| Client::new())
 }
 
 fn modrinth_endpoints(prefer_mcim: bool, custom_api: &str) -> Vec<(String, String)> {
-    let mut list = Vec::new();
+    let mut list: Vec<(String, String)> = Vec::new();
     let trimmed = custom_api.trim().trim_end_matches('/');
-    if !trimmed.is_empty() {
+    let is_custom = !trimmed.is_empty()
+        && !trimmed.eq_ignore_ascii_case(OFFICIAL_API)
+        && !trimmed.eq_ignore_ascii_case(MCIM_API);
+    if is_custom {
         list.push((trimmed.to_string(), "自定义 Modrinth 镜像".into()));
     }
     if prefer_mcim {
@@ -272,11 +286,17 @@ async fn search_curseforge(
         return Err("使用 CurseForge 源需要先在「设置 -> 下载与镜像」填写 CurseForge API Key".into());
     }
     let client = build_http_client();
+    let sort_field = match filter.sort.as_str() {
+        "downloads" => "6", // TotalDownloads
+        "updated" => "3",   // LastUpdated
+        _ => "2",           // Popularity / Relevance
+    };
     let mut query_params = vec![
         ("gameId", "432".to_string()),
         ("classId", kind.curseforge_class_id().to_string()),
         ("pageSize", limit.to_string()),
-        ("sortField", "2".to_string()), // Popularity
+        ("index", filter.offset.to_string()),
+        ("sortField", sort_field.to_string()),
         ("sortOrder", "desc".to_string()),
     ];
     if !filter.query.trim().is_empty() {
@@ -335,149 +355,337 @@ async fn search_curseforge(
         })
         .unwrap_or_default();
 
+    let total_hits = root
+        .get("pagination")
+        .and_then(|p| p.get("totalCount"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(hits.len() as u64);
+
     Ok(SearchResult {
-        total_hits: hits.len() as u64,
+        total_hits,
         hits,
         source_label: "CurseForge 官方".into(),
     })
 }
 
-/// Fetches full project detail + downloadable versions list for the Resource Detail page!
-pub async fn fetch_project_detail_and_versions(
-    project_id: &str,
-    prefer_mcim: bool,
-    custom_api: &str,
+async fn fetch_curseforge_detail_and_versions(
+    mod_id: &str,
+    api_key: &str,
 ) -> Result<(ProjectDetail, Vec<ProjectVersion>), String> {
+    let key = api_key.trim();
+    if key.is_empty() {
+        return Err("查看 CurseForge 详情需要在「设置 -> 下载与镜像」填写 CurseForge API Key".into());
+    }
     let client = build_http_client();
-    let endpoints = modrinth_endpoints(prefer_mcim, custom_api);
-    let mut last_err = String::new();
+    let m_url = format!("https://api.curseforge.com/v1/mods/{}", mod_id);
+    let d_url = format!("https://api.curseforge.com/v1/mods/{}/description", mod_id);
+    let f_url = format!("https://api.curseforge.com/v1/mods/{}/files?pageSize=30", mod_id);
 
-    for (base, _) in endpoints {
-        let p_url = format!("{}/project/{}", base, project_id);
-        let v_url = format!("{}/project/{}/version", base, project_id);
+    let (m_res, d_res, f_res) = tokio::join!(
+        client.get(&m_url).header("x-api-key", key).send(),
+        client.get(&d_url).header("x-api-key", key).send(),
+        client.get(&f_url).header("x-api-key", key).send()
+    );
+    let mr = m_res.map_err(|e| format!("CurseForge 详情请求失败: {}", e))?;
+    if !mr.status().is_success() {
+        return Err(format!("CurseForge 返回 HTTP {}", mr.status().as_u16()));
+    }
+    let mv: Value = mr.json().await.map_err(|e| e.to_string())?;
+    let data = mv.get("data").unwrap_or(&mv);
 
-        let (p_res, v_res) = tokio::join!(client.get(&p_url).send(), client.get(&v_url).send());
-        let Ok(pr) = p_res else {
-            last_err = "请求项目详情超时".into();
-            continue;
-        };
-        if !pr.status().is_success() {
-            last_err = format!("详情 HTTP {}", pr.status().as_u16());
-            continue;
-        }
-        let Ok(pv) = pr.json::<Value>().await else {
-            last_err = "详情 JSON 解析失败".into();
-            continue;
-        };
+    let body_html = if let Ok(dr) = d_res {
+        dr.json::<Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("data").and_then(|s| s.as_str()).map(|s| s.to_string()))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
 
-        let slug = pv.get("slug").and_then(|s| s.as_str()).unwrap_or(project_id).to_string();
-        let gallery = pv
-            .get("gallery")
-            .and_then(|g| g.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|item| {
-                        let url = item.get("url").and_then(|s| s.as_str())?.to_string();
-                        let title = item.get("title").and_then(|s| s.as_str()).unwrap_or("").to_string();
-                        Some(GalleryImage { url, title })
-                    })
-                    .take(6)
-                    .collect()
-            })
-            .unwrap_or_default();
+    let detail = ProjectDetail {
+        project_id: format!("cf:{}", mod_id),
+        slug: data.get("slug").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        title: data.get("name").and_then(|s| s.as_str()).unwrap_or("Unknown").to_string(),
+        description: data.get("summary").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        body: if body_html.is_empty() {
+            data.get("summary").and_then(|s| s.as_str()).unwrap_or("").to_string()
+        } else {
+            body_html
+        },
+        icon_url: data.get("logo").and_then(|l| l.get("thumbnailUrl")).and_then(|s| s.as_str()).map(|s| s.to_string()),
+        downloads: data.get("downloadCount").and_then(|n| n.as_u64()).unwrap_or(0),
+        followers: data.get("thumbsUpCount").and_then(|n| n.as_u64()).unwrap_or(0),
+        categories: data.get("categories").and_then(|c| c.as_array()).map(|arr| {
+            arr.iter().filter_map(|x| x.get("name").and_then(|s| s.as_str()).map(|s| s.to_string())).collect()
+        }).unwrap_or_default(),
+        loaders: Vec::new(),
+        game_versions: Vec::new(),
+        client_side: "optional".into(),
+        server_side: "optional".into(),
+        license: "CurseForge".into(),
+        source_url: data.get("links").and_then(|l| l.get("sourceUrl")).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        issues_url: data.get("links").and_then(|l| l.get("issuesUrl")).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        wiki_url: data.get("links").and_then(|l| l.get("wikiUrl")).and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string()),
+        discord_url: None,
+        project_url: data.get("links").and_then(|l| l.get("websiteUrl")).and_then(|s| s.as_str()).unwrap_or("https://www.curseforge.com").to_string(),
+        published: data.get("dateCreated").and_then(|s| s.as_str()).map(|s| s.chars().take(10).collect()).unwrap_or_default(),
+        updated: data.get("dateModified").and_then(|s| s.as_str()).map(|s| s.chars().take(10).collect()).unwrap_or_default(),
+        gallery: data.get("screenshots").and_then(|a| a.as_array()).map(|arr| {
+            arr.iter().take(6).filter_map(|g| {
+                let url = g.get("url").and_then(|s| s.as_str())?.to_string();
+                let title = g.get("title").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                Some(GalleryImage { url, title })
+            }).collect()
+        }).unwrap_or_default(),
+    };
 
-        let detail = ProjectDetail {
-            project_id: pv.get("id").and_then(|s| s.as_str()).unwrap_or(project_id).to_string(),
-            slug: slug.clone(),
-            title: pv.get("title").and_then(|s| s.as_str()).unwrap_or(project_id).to_string(),
-            description: pv.get("description").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-            body: pv.get("body").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-            downloads: pv.get("downloads").and_then(|n| n.as_u64()).unwrap_or(0),
-            followers: pv.get("followers").and_then(|n| n.as_u64()).unwrap_or(0),
-            icon_url: pv.get("icon_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
-            categories: json_str_vec(pv.get("categories")),
-            loaders: json_str_vec(pv.get("loaders")),
-            game_versions: json_str_vec(pv.get("game_versions")),
-            client_side: pv.get("client_side").and_then(|s| s.as_str()).unwrap_or("unknown").to_string(),
-            server_side: pv.get("server_side").and_then(|s| s.as_str()).unwrap_or("unknown").to_string(),
-            license: pv
-                .get("license")
-                .and_then(|l| l.get("name").or_else(|| l.get("id")))
-                .and_then(|s| s.as_str())
-                .unwrap_or("Unknown")
-                .to_string(),
-            published: pv
-                .get("published")
-                .and_then(|s| s.as_str())
-                .map(|s| s.chars().take(10).collect())
-                .unwrap_or_default(),
-            updated: pv
-                .get("updated")
-                .and_then(|s| s.as_str())
-                .map(|s| s.chars().take(10).collect())
-                .unwrap_or_default(),
-            gallery,
-            source_url: pv.get("source_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
-            issues_url: pv.get("issues_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
-            wiki_url: pv.get("wiki_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
-            discord_url: pv.get("discord_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
-            project_url: format!("https://modrinth.com/project/{}", slug),
-        };
-
-        let mut versions = Vec::new();
-        if let Ok(vr) = v_res {
-            if vr.status().is_success() {
-                if let Ok(arr) = vr.json::<Vec<Value>>().await {
-                    for v in arr.into_iter().take(40) {
-                        let files = v.get("files").and_then(|f| f.as_array());
-                        let primary = files.and_then(|fs| {
-                            fs.iter()
-                                .find(|f| f.get("primary").and_then(|b| b.as_bool()).unwrap_or(false))
-                                .or_else(|| fs.first())
-                        });
-                        let Some(pf) = primary else { continue };
-                        let url = pf.get("url").and_then(|s| s.as_str()).unwrap_or("").to_string();
-                        let fname = pf.get("filename").and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let mut versions = Vec::new();
+    if let Ok(fr) = f_res {
+        if fr.status().is_success() {
+            if let Ok(fv) = fr.json::<Value>().await {
+                if let Some(arr) = fv.get("data").and_then(|d| d.as_array()) {
+                    for f in arr {
+                        let url = f.get("downloadUrl").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                        let fname = f.get("fileName").and_then(|s| s.as_str()).unwrap_or("").to_string();
                         if url.is_empty() || fname.is_empty() {
                             continue;
                         }
-                        let required_dep_ids = v
-                            .get("dependencies")
-                            .and_then(|d| d.as_array())
-                            .map(|ds| {
-                                ds.iter()
-                                    .filter(|d| d.get("dependency_type").and_then(|s| s.as_str()) == Some("required"))
-                                    .filter_map(|d| d.get("project_id").and_then(|s| s.as_str()).map(|s| s.to_string()))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
+                        let gvs = json_str_vec(f.get("gameVersions"));
+                        let mut loaders = Vec::new();
+                        let mut mc_vers = Vec::new();
+                        for g in gvs {
+                            let low = g.to_ascii_lowercase();
+                            if matches!(low.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+                                loaders.push(low);
+                            } else if g.starts_with("1.") || g.starts_with("2") {
+                                mc_vers.push(g);
+                            }
+                        }
+                        let vtype = match f.get("releaseType").and_then(|n| n.as_u64()).unwrap_or(1) {
+                            2 => "beta",
+                            3 => "alpha",
+                            _ => "release",
+                        };
                         versions.push(ProjectVersion {
-                            id: v.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                            name: v.get("name").and_then(|s| s.as_str()).unwrap_or(&fname).to_string(),
-                            version_number: v.get("version_number").and_then(|s| s.as_str()).unwrap_or("").to_string(),
-                            version_type: v.get("version_type").and_then(|s| s.as_str()).unwrap_or("release").to_string(),
-                            game_versions: json_str_vec(v.get("game_versions")),
-                            loaders: json_str_vec(v.get("loaders")),
-                            downloads: v.get("downloads").and_then(|n| n.as_u64()).unwrap_or(0),
-                            date_published: v
-                                .get("date_published")
-                                .and_then(|s| s.as_str())
-                                .map(|s| s.chars().take(10).collect())
-                                .unwrap_or_default(),
+                            id: f.get("id").and_then(|n| n.as_u64()).unwrap_or(0).to_string(),
+                            name: f.get("displayName").and_then(|s| s.as_str()).unwrap_or(&fname).to_string(),
+                            version_number: fname.clone(),
+                            version_type: vtype.into(),
+                            game_versions: mc_vers,
+                            loaders,
+                            downloads: f.get("downloadCount").and_then(|n| n.as_u64()).unwrap_or(0),
+                            date_published: f.get("fileDate").and_then(|s| s.as_str()).map(|s| s.chars().take(10).collect()).unwrap_or_default(),
                             primary_file_url: url,
                             primary_filename: fname,
-                            file_size: pf.get("size").and_then(|n| n.as_u64()).unwrap_or(0),
-                            required_dep_ids,
+                            file_size: f.get("fileLength").and_then(|n| n.as_u64()).unwrap_or(0),
+                            required_dep_ids: Vec::new(),
                         });
                     }
                 }
             }
         }
+    }
+    Ok((detail, versions))
+}
 
-        return Ok((detail, versions));
+/// Fetches full project detail + downloadable versions list for Modrinth OR CurseForge (`cf:<id>`)!
+pub async fn fetch_project_detail_and_versions(
+    project_id: &str,
+    prefer_mcim: bool,
+    custom_api: &str,
+    cf_api_key: &str,
+) -> Result<(ProjectDetail, Vec<ProjectVersion>), String> {
+    if let Some(cf_id) = project_id.strip_prefix("cf:") {
+        return fetch_curseforge_detail_and_versions(cf_id, cf_api_key).await;
+    }
+    let client = build_http_client();
+    let endpoints = modrinth_endpoints(prefer_mcim, custom_api);
+    let mut last_err = String::new();
+
+    let mut pv_opt: Option<(String, Value)> = None;
+    for (base, _) in &endpoints {
+        let p_url = format!("{}/project/{}", base, project_id);
+        match client.get(&p_url).send().await {
+            Ok(pr) if pr.status().is_success() => match pr.json::<Value>().await {
+                Ok(pv) => {
+                    pv_opt = Some((base.clone(), pv));
+                    break;
+                }
+                Err(_) => last_err = "详情 JSON 解析失败".into(),
+            },
+            Ok(pr) => last_err = format!("详情 HTTP {}", pr.status().as_u16()),
+            Err(_) => last_err = "请求项目详情超时".into(),
+        }
     }
 
-    Err(last_err)
+    let Some((_hit_base, pv)) = pv_opt else {
+        return Err(last_err);
+    };
+
+    let slug = pv.get("slug").and_then(|s| s.as_str()).unwrap_or(project_id).to_string();
+    let gallery = pv
+        .get("gallery")
+        .and_then(|g| g.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|item| {
+                    let url = item.get("url").and_then(|s| s.as_str())?.to_string();
+                    let title = item.get("title").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                    Some(GalleryImage { url, title })
+                })
+                .take(6)
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let detail = ProjectDetail {
+        project_id: pv.get("id").and_then(|s| s.as_str()).unwrap_or(project_id).to_string(),
+        slug: slug.clone(),
+        title: pv.get("title").and_then(|s| s.as_str()).unwrap_or(project_id).to_string(),
+        description: pv.get("description").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        body: pv.get("body").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+        downloads: pv.get("downloads").and_then(|n| n.as_u64()).unwrap_or(0),
+        followers: pv.get("followers").and_then(|n| n.as_u64()).unwrap_or(0),
+        icon_url: pv.get("icon_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        categories: json_str_vec(pv.get("categories")),
+        loaders: json_str_vec(pv.get("loaders")),
+        game_versions: json_str_vec(pv.get("game_versions")),
+        client_side: pv.get("client_side").and_then(|s| s.as_str()).unwrap_or("unknown").to_string(),
+        server_side: pv.get("server_side").and_then(|s| s.as_str()).unwrap_or("unknown").to_string(),
+        license: pv
+            .get("license")
+            .and_then(|l| l.get("name").or_else(|| l.get("id")))
+            .and_then(|s| s.as_str())
+            .unwrap_or("Unknown")
+            .to_string(),
+        published: pv
+            .get("published")
+            .and_then(|s| s.as_str())
+            .map(|s| s.chars().take(10).collect())
+            .unwrap_or_default(),
+        updated: pv
+            .get("updated")
+            .and_then(|s| s.as_str())
+            .map(|s| s.chars().take(10).collect())
+            .unwrap_or_default(),
+        gallery,
+        source_url: pv.get("source_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        issues_url: pv.get("issues_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        wiki_url: pv.get("wiki_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        discord_url: pv.get("discord_url").and_then(|s| s.as_str()).map(|s| s.to_string()),
+        project_url: format!("https://modrinth.com/project/{}", slug),
+    };
+
+    // Fast path: Modrinth `/project/{id}` already returns all version IDs (oldest -> newest).
+    // Batch-fetching only the latest 40 via `/versions?ids=[...]` is ~30x faster (1.3s vs 40s timeout on MCIM!).
+    let all_ver_ids = json_str_vec(pv.get("versions"));
+    let latest_ids: Vec<&str> = all_ver_ids
+        .iter()
+        .rev()
+        .take(40)
+        .map(|s| s.as_str())
+        .collect();
+
+    let mut raw_versions: Vec<Value> = Vec::new();
+    if !latest_ids.is_empty() {
+        if let Ok(ids_json) = serde_json::to_string(&latest_ids) {
+            for (base, _) in &endpoints {
+                let batch_url = format!("{}/versions", base);
+                if let Ok(vr) = client
+                    .get(&batch_url)
+                    .query(&[("ids", ids_json.as_str())])
+                    .send()
+                    .await
+                {
+                    if vr.status().is_success() {
+                        if let Ok(arr) = vr.json::<Vec<Value>>().await {
+                            if !arr.is_empty() {
+                                raw_versions = arr;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback if `/versions?ids=...` returned empty or project JSON lacked `versions` array
+    if raw_versions.is_empty() {
+        for (base, _) in &endpoints {
+            let v_url = format!("{}/project/{}/version?include_changelog=false", base, project_id);
+            if let Ok(vr) = client.get(&v_url).send().await {
+                if vr.status().is_success() {
+                    if let Ok(arr) = vr.json::<Vec<Value>>().await {
+                        if !arr.is_empty() {
+                            raw_versions = arr.into_iter().take(40).collect();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sort newest first by full ISO `date_published` timestamp (batch `/versions?ids=...` is unordered)
+    raw_versions.sort_by(|a, b| {
+        let da = a.get("date_published").and_then(|s| s.as_str()).unwrap_or("");
+        let db = b.get("date_published").and_then(|s| s.as_str()).unwrap_or("");
+        db.cmp(da)
+    });
+
+    let mut versions = Vec::new();
+    for v in raw_versions.into_iter().take(40) {
+        let files = v.get("files").and_then(|f| f.as_array());
+        let primary = files.and_then(|fs| {
+            fs.iter()
+                .find(|f| f.get("primary").and_then(|b| b.as_bool()).unwrap_or(false))
+                .or_else(|| fs.first())
+        });
+        let Some(pf) = primary else { continue };
+        let url = pf.get("url").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        let fname = pf.get("filename").and_then(|s| s.as_str()).unwrap_or("").to_string();
+        if url.is_empty() || fname.is_empty() {
+            continue;
+        }
+        let required_dep_ids = v
+            .get("dependencies")
+            .and_then(|d| d.as_array())
+            .map(|ds| {
+                ds.iter()
+                    .filter(|d| d.get("dependency_type").and_then(|s| s.as_str()) == Some("required"))
+                    .filter_map(|d| {
+                        if let Some(vid) = d.get("version_id").and_then(|s| s.as_str()).filter(|s| !s.is_empty()) {
+                            Some(format!("ver:{}", vid))
+                        } else {
+                            d.get("project_id").and_then(|s| s.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+                        }
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        versions.push(ProjectVersion {
+            id: v.get("id").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+            name: v.get("name").and_then(|s| s.as_str()).unwrap_or(&fname).to_string(),
+            version_number: v.get("version_number").and_then(|s| s.as_str()).unwrap_or("").to_string(),
+            version_type: v.get("version_type").and_then(|s| s.as_str()).unwrap_or("release").to_string(),
+            game_versions: json_str_vec(v.get("game_versions")),
+            loaders: json_str_vec(v.get("loaders")),
+            downloads: v.get("downloads").and_then(|n| n.as_u64()).unwrap_or(0),
+            date_published: v
+                .get("date_published")
+                .and_then(|s| s.as_str())
+                .map(|s| s.chars().take(10).collect())
+                .unwrap_or_default(),
+            primary_file_url: url,
+            primary_filename: fname,
+            file_size: pf.get("size").and_then(|n| n.as_u64()).unwrap_or(0),
+            required_dep_ids,
+        });
+    }
+
+    Ok((detail, versions))
 }
 
 fn json_str_vec(v: Option<&Value>) -> Vec<String> {
@@ -494,9 +702,15 @@ pub async fn install_specific_file(
     target_dir: &Path,
     prefer_mcim: bool,
 ) -> Result<PathBuf, String> {
-    let client = build_http_client();
+    let client = build_download_client();
     let mirrored = file_url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top");
-    let urls = if prefer_mcim { [mirrored.as_str(), file_url] } else { [file_url, mirrored.as_str()] };
+    let urls: Vec<&str> = if mirrored == file_url {
+        vec![file_url]
+    } else if prefer_mcim {
+        vec![mirrored.as_str(), file_url]
+    } else {
+        vec![file_url, mirrored.as_str()]
+    };
 
     let mut last_err = String::new();
     for u in urls {
@@ -505,7 +719,11 @@ pub async fn install_specific_file(
                 if let Ok(bytes) = r.bytes().await {
                     let dest_dir = target_dir.join(kind.install_subdir());
                     tokio::fs::create_dir_all(&dest_dir).await.map_err(|e| e.to_string())?;
-                    let out_path = dest_dir.join(filename);
+                    let safe_name = Path::new(filename)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("resource.bin");
+                    let out_path = dest_dir.join(safe_name);
                     tokio::fs::write(&out_path, &bytes).await.map_err(|e| e.to_string())?;
                     return Ok(out_path);
                 }
@@ -529,32 +747,105 @@ struct VersionFile {
     primary: bool,
 }
 
-/// Downloads the latest primary file of a Modrinth project into the target instance folder.
+/// Downloads a required Modrinth dependency matching target `mc_version` & `loader` (or exact `ver:<id>`).
 pub async fn install_latest_file(
-    project_id: &str,
+    project_or_ver_id: &str,
     kind: ProjectKind,
     target_dir: &Path,
     prefer_mcim: bool,
     custom_api: &str,
+    mc_version: &str,
+    loader: &str,
 ) -> Result<PathBuf, String> {
     let client = build_http_client();
     let endpoints = modrinth_endpoints(prefer_mcim, custom_api);
     let mut file_info: Option<VersionFile> = None;
     let mut last_err = String::new();
 
-    for (base, _) in endpoints {
-        let url = format!("{}/project/{}/version", base, project_id);
-        match client.get(&url).send().await {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(versions) = r.json::<Vec<VersionEntry>>().await {
-                    if let Some(v) = versions.into_iter().next() {
+    if let Some(ver_id) = project_or_ver_id.strip_prefix("ver:") {
+        for (base, _) in &endpoints {
+            let url = format!("{}/version/{}", base, ver_id);
+            match client.get(&url).send().await {
+                Ok(r) if r.status().is_success() => {
+                    if let Ok(v) = r.json::<VersionEntry>().await {
                         file_info = v.files.iter().find(|f| f.primary).cloned().or_else(|| v.files.into_iter().next());
                         break;
                     }
                 }
+                Ok(r) => last_err = format!("HTTP {}", r.status().as_u16()),
+                Err(e) => last_err = e.to_string(),
             }
-            Ok(r) => last_err = format!("HTTP {}", r.status().as_u16()),
-            Err(e) => last_err = e.to_string(),
+        }
+    } else {
+        let mut params: Vec<(&str, String)> = vec![("include_changelog", "false".to_string())];
+        let l_clean = loader.trim().to_ascii_lowercase();
+        let mut has_filter = false;
+        if matches!(l_clean.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+            params.push(("loaders", format!(r#"["{}"]"#, l_clean)));
+            has_filter = true;
+        }
+        if !mc_version.trim().is_empty() {
+            params.push(("game_versions", format!(r#"["{}"]"#, mc_version.trim())));
+            has_filter = true;
+        }
+
+        // Try filtered `/project/{id}/version` first when loader or mc_version is known
+        if has_filter {
+            for (base, _) in &endpoints {
+                let url = format!("{}/project/{}/version", base, project_or_ver_id);
+                match client.get(&url).query(&params).send().await {
+                    Ok(r) if r.status().is_success() => {
+                        if let Ok(versions) = r.json::<Vec<VersionEntry>>().await {
+                            if let Some(v) = versions.into_iter().next() {
+                                file_info = v.files.iter().find(|f| f.primary).cloned().or_else(|| v.files.into_iter().next());
+                                break;
+                            }
+                        }
+                    }
+                    Ok(r) => last_err = format!("HTTP {}", r.status().as_u16()),
+                    Err(e) => last_err = e.to_string(),
+                }
+            }
+        }
+
+        // Unfiltered fallback: fetch `/project/{id}` -> batch latest 5 IDs via `/versions?ids=...`
+        // (avoids MCIM's 40s timeout on mega-projects like Fabric API / Sodium!).
+        if file_info.is_none() {
+            'batch: for (base, _) in &endpoints {
+                let p_url = format!("{}/project/{}", base, project_or_ver_id);
+                let Ok(pr) = client.get(&p_url).send().await else { continue };
+                if !pr.status().is_success() {
+                    last_err = format!("HTTP {}", pr.status().as_u16());
+                    continue;
+                }
+                let Ok(pv) = pr.json::<Value>().await else { continue };
+                let ids: Vec<String> = json_str_vec(pv.get("versions")).into_iter().rev().take(6).collect();
+                if ids.is_empty() {
+                    continue;
+                }
+                if let Ok(ids_json) = serde_json::to_string(&ids) {
+                    let b_url = format!("{}/versions", base);
+                    if let Ok(vr) = client.get(&b_url).query(&[("ids", ids_json.as_str())]).send().await {
+                        if vr.status().is_success() {
+                            if let Ok(mut arr) = vr.json::<Vec<Value>>().await {
+                                arr.sort_by(|a, b| {
+                                    let da = a.get("date_published").and_then(|s| s.as_str()).unwrap_or("");
+                                    let db = b.get("date_published").and_then(|s| s.as_str()).unwrap_or("");
+                                    db.cmp(da)
+                                });
+                                for v in arr {
+                                    if let Ok(ve) = serde_json::from_value::<VersionEntry>(v) {
+                                        if let Some(f) = ve.files.iter().find(|f| f.primary).cloned().or_else(|| ve.files.into_iter().next()) {
+                                            file_info = Some(f);
+                                            break 'batch;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 

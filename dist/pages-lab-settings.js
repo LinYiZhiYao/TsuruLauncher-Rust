@@ -91,6 +91,28 @@ export function renderLab(S) {
   return `<div id="lab-root-slot" style="width:100%;min-height:100%;position:relative">${S.activeLabTool ? renderLabToolDetail(S) : renderLabList(S)}</div>`;
 }
 
+export function renderCrashResultsHtml(S) {
+  const diag = S.crashReport || { diagnoses: [], key_exception: null };
+  return `${diag.key_exception ? `<div class="inset-card" style="padding:10px 14px;border-color:color-mix(in srgb,var(--warning) 45%,transparent)"><span style="font-size:11.5px;color:var(--warning);font-weight:700">关键异常行：</span><span class="mono" style="font-size:12px">${esc(diag.key_exception)}</span></div>` : ''}
+    ${diag.diagnoses.length
+      ? diag.diagnoses.map((d) => `
+        <div class="inset-card col" style="padding:14px 16px;gap:6px">
+          <div class="row" style="gap:8px"><span class="badge-accent">${esc(d.severity)}</span><b style="font-size:14.5px">${esc(d.title)}</b></div>
+          <div style="font-size:12.5px;color:var(--t2);line-height:1.55">${esc(d.explanation || d.cause || '')}</div>
+          <div style="font-size:12.5px;color:var(--accent);font-weight:600">处理建议：${esc(d.fix_hint || d.suggestion || '')}</div>
+        </div>`).join('')
+      : `<div style="font-size:12.5px;color:var(--t3)">${S.crashInput.trim() ? '未命中已知离线规则，建议导出完整日志上传 mclo.gs 排查。' : '粘贴崩溃日志或读取本地 .log 文件后将立刻显示诊断结果。'}</div>`}`;
+}
+
+export function computeLabJvmArgs(S) {
+  const ram = S.labRamMb || 4096;
+  return S.labUseZgc
+    ? `-Xms${ram}M -Xmx${ram}M -XX:+UseZGC -XX:+ZGenerational -XX:+UnlockExperimentalVMOptions -XX:+AlwaysPreTouch`
+    : S.labUseAikar
+      ? `-Xms${ram}M -Xmx${ram}M -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=${ram >= 12288 ? 40 : 30} -XX:G1MaxNewSizePercent=${ram >= 12288 ? 50 : 40} -XX:G1HeapRegionSize=${ram >= 12288 ? '16M' : '8M'} -XX:G1ReservePercent=15 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1`
+      : `-Xms${Math.floor(ram / 2)}M -Xmx${ram}M -XX:+UseG1GC`;
+}
+
 export function renderLabToolDetail(S) {
   const tool = S.activeLabTool;
   const favs = S.cfg.favorite_lab_tools || [];
@@ -98,7 +120,6 @@ export function renderLabToolDetail(S) {
   let body = '';
 
   if (tool === 'crash') {
-    const diag = S.crashReport || { diagnoses: [], key_exception: null };
     body = `<div class="glass-card col" style="padding:20px;gap:12px">
       <div class="row-between" style="flex-wrap:wrap;gap:8px">
         <div style="font-size:18px;font-weight:700">崩溃日志分析（13 条离线诊断规则）</div>
@@ -109,55 +130,61 @@ export function renderLabToolDetail(S) {
         </div>
       </div>
       <textarea class="glass-input" rows="7" placeholder="粘贴 crash-report 或 latest.log 内容，实时匹配原因..." data-bind="crashInput">${esc(S.crashInput)}</textarea>
-      ${diag.key_exception ? `<div class="glass-card-sm" style="padding:10px 14px;border-color:color-mix(in srgb,var(--warning) 45%,transparent)"><span style="font-size:11.5px;color:var(--warning);font-weight:700">关键异常行：</span><span class="mono" style="font-size:12px">${esc(diag.key_exception)}</span></div>` : ''}
-      ${diag.diagnoses.length
-        ? diag.diagnoses.map((d) => `
-          <div class="glass-card-sm col" style="padding:14px 16px;gap:6px">
-            <div class="row" style="gap:8px"><span class="badge-accent">${esc(d.severity)}</span><b style="font-size:14.5px">${esc(d.title)}</b></div>
-            <div style="font-size:12.5px;color:var(--t2)">${esc(d.cause)}</div>
-            <div style="font-size:12.5px;color:var(--accent);font-weight:600">处理建议：${esc(d.suggestion)}</div>
-          </div>`).join('')
-        : `<div style="font-size:12.5px;color:var(--t3)">${S.crashInput.trim() ? '未命中已知离线规则，建议导出完整日志上传 mclo.gs 排查。' : '粘贴崩溃日志或读取本地 .log 文件后将立刻显示诊断结果。'}</div>`}
+      <div id="lab-crash-result" class="col" style="gap:9px">${renderCrashResultsHtml(S)}</div>
     </div>`;
   } else if (tool === 'jvm') {
     const ram = S.labRamMb || 4096;
-    const args = S.labUseZgc
-      ? `-Xms${ram}M -Xmx${ram}M -XX:+UseZGC -XX:+ZGenerational -XX:+UnlockExperimentalVMOptions -XX:+AlwaysPreTouch`
-      : S.labUseAikar
-        ? `-Xms${ram}M -Xmx${ram}M -XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC -XX:+AlwaysPreTouch -XX:G1NewSizePercent=${ram >= 12288 ? 40 : 30} -XX:G1MaxNewSizePercent=${ram >= 12288 ? 50 : 40} -XX:G1HeapRegionSize=${ram >= 12288 ? '16M' : '8M'} -XX:G1ReservePercent=15 -XX:G1HeapWastePercent=5 -XX:G1MixedGCCountTarget=4 -XX:InitiatingHeapOccupancyPercent=15 -XX:G1MixedGCLiveThresholdPercent=90 -XX:G1RSetUpdatingPauseTimePercent=5 -XX:SurvivorRatio=32 -XX:+PerfDisableSharedMem -XX:MaxTenuringThreshold=1`
-        : `-Xms${Math.floor(ram / 2)}M -Xmx${ram}M -XX:+UseG1GC`;
+    const args = computeLabJvmArgs(S);
     body = `<div class="glass-card col" style="padding:20px;gap:14px">
       <div style="font-size:18px;font-weight:700">JVM 参数生成器</div>
-      <div class="row-between"><span>分配内存大小</span><b class="mono">${ram} MB (${(ram / 1024).toFixed(1)} GB)</b></div>
+      <div class="row-between"><span>分配内存大小</span><b class="mono" id="lab-jvm-ram-val">${ram} MB (${(ram / 1024).toFixed(1)} GB)</b></div>
       <input type="range" class="glass-slider" min="1024" max="24576" step="512" value="${ram}" style="--pct:${sliderPct(ram, 1024, 24576)}" data-slider="labRamMb" />
-      <div class="row">
+      <div class="row" style="flex-wrap:wrap">
         <button class="btn-ghost ${S.labUseAikar && !S.labUseZgc ? 'active' : ''}" data-act="lab-jvm-mode" data-val="aikar">Aikar G1GC (18 项优化)</button>
         <button class="btn-ghost ${S.labUseZgc ? 'active' : ''}" data-act="lab-jvm-mode" data-val="zgc">Java 21+ 分代 ZGC</button>
         <button class="btn-ghost ${!S.labUseAikar && !S.labUseZgc ? 'active' : ''}" data-act="lab-jvm-mode" data-val="basic">轻量 G1GC</button>
       </div>
-      <div class="glass-card-sm mono" style="padding:14px;font-size:12.5px;line-height:1.65;word-break:break-all;user-select:text">${esc(args)}</div>
+      <div id="lab-jvm-output" class="inset-card mono" style="padding:14px;font-size:12.5px;line-height:1.65;word-break:break-all;user-select:text">${esc(args)}</div>
       <div class="row">
-        <button class="btn-primary" data-act="copy-text" data-text="${esc(args)}" data-label="已复制 JVM 启动参数">${icon('copy', 14)} 复制参数</button>
-        <button class="btn-ghost" data-act="apply-lab-jvm" data-text="${esc(args)}">一键填入全局 JVM 参数</button>
+        <button id="lab-jvm-copy" class="btn-primary" data-act="copy-text" data-text="${esc(args)}" data-label="已复制 JVM 启动参数">${icon('copy', 14)} 复制参数</button>
+        <button id="lab-jvm-apply" class="btn-ghost" data-act="apply-lab-jvm" data-text="${esc(args)}">一键填入全局 JVM 参数</button>
       </div>
     </div>`;
   } else if (tool === 'gradient') {
     const css = `linear-gradient(${Math.round(S.gradAngle)}deg, ${S.gradStart}, ${S.gradEnd})`;
     const xaml = `<LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="${S.gradStart}" Offset="0"/><GradientStop Color="${S.gradEnd}" Offset="1"/></LinearGradientBrush>`;
     const mini = `<gradient:${S.gradStart}:${S.gradEnd}>${S.gradText}</gradient>`;
+    const presets = [
+      ['极光翡翠', '#10B981', '#06B6D4'],
+      ['钴海极客', '#3B82F6', '#8B5CF6'],
+      ['落日琥珀', '#F59E0B', '#EF4444'],
+      ['绯樱流光', '#EC4899', '#8B5CF6'],
+      ['冰川曜石', '#38BDF8', '#6366F1'],
+    ];
     body = `<div class="glass-card col" style="padding:20px;gap:14px">
-      <div style="font-size:18px;font-weight:700">渐变色文字生成器</div>
-      <div class="glass-card-sm" style="padding:28px;text-align:center">
-        <div style="font-size:34px;font-weight:800;background:${css};-webkit-background-clip:text;-webkit-text-fill-color:transparent">${esc(S.gradText || 'Tsuru Launcher')}</div>
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div style="font-size:18px;font-weight:700">渐变色文字生成器</div>
+        <div class="row" style="flex-wrap:wrap;gap:5px">
+          ${presets.map(([n, a, b]) => `<button class="btn-ghost btn-sm" data-act="lab-grad-preset" data-start="${a}" data-end="${b}"><span style="width:10px;height:10px;border-radius:50%;background:linear-gradient(135deg,${a},${b});display:inline-block"></span> ${n}</button>`).join('')}
+        </div>
+      </div>
+      <div class="inset-card" style="padding:28px;text-align:center">
+        <div id="lab-grad-preview" style="font-size:34px;font-weight:800;background:${css};-webkit-background-clip:text;-webkit-text-fill-color:transparent">${esc(S.gradText || 'Tsuru Launcher')}</div>
       </div>
       <div class="row" style="gap:10px;flex-wrap:wrap">
-        <input class="glass-input flex-1" placeholder="输入渐变文字" value="${esc(S.gradText)}" data-bind="gradText" />
-        <input class="glass-input mono" style="width:110px" value="${esc(S.gradStart)}" data-bind="gradStart" />
-        <input class="glass-input mono" style="width:110px" value="${esc(S.gradEnd)}" data-bind="gradEnd" />
+        <input class="glass-input flex-1" style="min-width:180px" placeholder="输入渐变文字" value="${esc(S.gradText)}" data-bind="gradText" />
+        <div class="row" style="gap:6px">
+          <input type="color" class="color-swatch-picker" value="${esc(parseHex(S.gradStart) ? S.gradStart : '#10B981')}" data-bind="gradStart" />
+          <input class="glass-input mono" style="width:100px" value="${esc(S.gradStart)}" data-bind="gradStart" />
+        </div>
+        <div class="row" style="gap:6px">
+          <input type="color" class="color-swatch-picker" value="${esc(parseHex(S.gradEnd) ? S.gradEnd : '#3B82F6')}" data-bind="gradEnd" />
+          <input class="glass-input mono" style="width:100px" value="${esc(S.gradEnd)}" data-bind="gradEnd" />
+        </div>
       </div>
-      <div class="row-between"><span>角度</span><b class="mono">${Math.round(S.gradAngle)}°</b></div>
+      <div class="row-between"><span>角度</span><b class="mono" id="lab-grad-angle-val">${Math.round(S.gradAngle)}°</b></div>
       <input type="range" class="glass-slider" min="0" max="360" step="15" value="${S.gradAngle}" style="--pct:${sliderPct(S.gradAngle, 0, 360)}" data-slider="gradAngle" />
-      <div class="row" style="flex-wrap:wrap">
+      <div class="row" style="flex-wrap:wrap" id="lab-grad-actions">
         <button class="btn-primary" data-act="copy-text" data-text="${esc(mini)}" data-label="已复制 MiniMessage">复制 MiniMessage</button>
         <button class="btn-ghost" data-act="copy-text" data-text="background: ${esc(css)};" data-label="已复制 CSS 渐变">复制 CSS</button>
         <button class="btn-ghost" data-act="copy-text" data-text="${esc(xaml)}" data-label="已复制 XAML 画刷">复制 XAML</button>
@@ -170,17 +197,20 @@ export function renderLabToolDetail(S) {
     const rgbStr = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
     const hslStr = `hsl(${Math.round(h)}, ${Math.round(s)}%, ${Math.round(l)}%)`;
     body = `<div class="glass-card col" style="padding:20px;gap:14px">
-      <div style="font-size:18px;font-weight:700">颜色转换（HEX / RGB / HSL 四向实时同步）</div>
-      <div class="row" style="gap:16px">
-        <div style="width:84px;height:84px;border-radius:18px;background:${hexNorm};border:2px solid var(--glass-border-hover);box-shadow:0 8px 24px ${hexNorm}55"></div>
-        <div class="flex-1 col" style="gap:8px">
-          <div class="row">
-            <input class="glass-input mono" style="width:130px" value="${esc(S.colorHex)}" data-bind="colorHex" placeholder="#10B981" />
-            <input class="glass-input mono" style="width:72px" value="${rgb[0]}" data-bind="colorR" placeholder="R" />
-            <input class="glass-input mono" style="width:72px" value="${rgb[1]}" data-bind="colorG" placeholder="G" />
-            <input class="glass-input mono" style="width:72px" value="${rgb[2]}" data-bind="colorB" placeholder="B" />
+      <div style="font-size:18px;font-weight:700">颜色转换（HEX / RGB / HSL 实时互转）</div>
+      <div class="row" style="gap:16px;align-items:flex-start;flex-wrap:wrap">
+        <div class="col" style="align-items:center;gap:6px">
+          <div id="lab-color-swatch" style="width:84px;height:84px;border-radius:18px;background:${hexNorm};border:2px solid var(--glass-border-hover);box-shadow:0 8px 24px ${hexNorm}55"></div>
+          <input type="color" class="color-swatch-picker" style="width:84px;height:28px" value="${hexNorm}" data-bind="colorHex" title="取色器" />
+        </div>
+        <div class="flex-1 col" style="gap:10px;min-width:240px">
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <div><div style="font-size:11px;color:var(--t3);margin-bottom:3px">HEX</div><input class="glass-input mono" style="width:120px" value="${esc(S.colorHex)}" data-bind="colorHex" placeholder="#10B981" /></div>
+            <div><div style="font-size:11px;color:var(--t3);margin-bottom:3px">R (0-255)</div><input class="glass-input mono" style="width:72px" value="${rgb[0]}" data-bind="colorR" /></div>
+            <div><div style="font-size:11px;color:var(--t3);margin-bottom:3px">G (0-255)</div><input class="glass-input mono" style="width:72px" value="${rgb[1]}" data-bind="colorG" /></div>
+            <div><div style="font-size:11px;color:var(--t3);margin-bottom:3px">B (0-255)</div><input class="glass-input mono" style="width:72px" value="${rgb[2]}" data-bind="colorB" /></div>
           </div>
-          <div class="row" style="flex-wrap:wrap">
+          <div class="row" style="flex-wrap:wrap" id="lab-color-copy-row">
             <button class="btn-ghost mono" data-act="copy-text" data-text="${hexNorm}" data-label="已复制 HEX">${hexNorm}</button>
             <button class="btn-ghost mono" data-act="copy-text" data-text="${rgbStr}" data-label="已复制 RGB">${rgbStr}</button>
             <button class="btn-ghost mono" data-act="copy-text" data-text="${hslStr}" data-label="已复制 HSL">${hslStr}</button>
@@ -203,19 +233,26 @@ export function renderLabToolDetail(S) {
       <div style="font-size:18px;font-weight:700">世界种子 &amp; 离线 UUID 计算器</div>
       <input class="glass-input" placeholder="输入文字种子或离线玩家名..." value="${esc(S.seedInput)}" data-bind="seedInput" />
       <div class="kpi-grid">
-        <div class="kpi-card col" style="gap:6px">
-          <div class="kpi-label">Minecraft 数字种子（Java String.hashCode / 纯数字直返）</div>
-          <div class="row-between"><span class="mono" style="font-size:17px;font-weight:700">${esc(seedNum)}</span><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="copy-text" data-text="${esc(seedNum)}" data-label="已复制种子">复制</button></div>
+        <div class="inset-card col" style="padding:12px 14px;gap:6px">
+          <div class="kpi-label">Minecraft 数字种子（Java hashCode）</div>
+          <div class="row-between"><span id="lab-seed-num" class="mono" style="font-size:17px;font-weight:700">${esc(seedNum)}</span><button id="lab-seed-num-copy" class="btn-ghost btn-sm" data-act="copy-text" data-text="${esc(seedNum)}" data-label="已复制种子">复制</button></div>
         </div>
-        <div class="kpi-card col" style="gap:6px">
+        <div class="inset-card col" style="padding:12px 14px;gap:6px">
           <div class="kpi-label">离线玩家 UUID（RFC 4122 MD5 v3）</div>
-          <div class="row-between"><span class="mono truncate" style="font-size:13.5px;font-weight:700">${esc(S.computedUuid || '-')}</span><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="copy-text" data-text="${esc(S.computedUuid || '')}" data-label="已复制离线 UUID">复制</button></div>
+          <div class="row-between"><span id="lab-seed-uuid" class="mono truncate" style="font-size:13.5px;font-weight:700">${esc(S.computedUuid || '-')}</span><button id="lab-seed-uuid-copy" class="btn-ghost btn-sm" data-act="copy-text" data-text="${esc(S.computedUuid || '')}" data-label="已复制离线 UUID">复制</button></div>
         </div>
       </div>
     </div>`;
   } else if (tool === 'text') {
     body = `<div class="glass-card col" style="padding:20px;gap:12px">
-      <div class="row-between"><div style="font-size:18px;font-weight:700">文本 / 编码工具</div><button class="btn-ghost" data-act="lab-text-clear">清空</button></div>
+      <div class="row-between">
+        <div style="font-size:18px;font-weight:700">文本 / 编码工具</div>
+        <div class="row">
+          <button class="btn-ghost btn-sm" data-act="lab-text-swap">↑ 结果填回输入</button>
+          <button class="btn-ghost btn-sm" data-act="lab-text-clear">清空</button>
+        </div>
+      </div>
+      <div class="row-between" style="font-size:12px;color:var(--t3)"><span>输入区</span><span class="mono">${(S.textEncIn || '').length} 字符</span></div>
       <textarea class="glass-input" rows="5" placeholder="输入原始文本、Base64、URL 或 JSON..." data-bind="textEncIn">${esc(S.textEncIn)}</textarea>
       <div class="row" style="flex-wrap:wrap">
         <button class="btn-primary" style="padding:7px 14px;font-size:12px" data-act="lab-text-op" data-val="b64e">Base64 编码</button>
@@ -225,6 +262,7 @@ export function renderLabToolDetail(S) {
         <button class="btn-ghost" data-act="lab-text-op" data-val="jsonp">JSON 美化</button>
         <button class="btn-ghost" data-act="lab-text-op" data-val="jsonm">JSON 压缩</button>
       </div>
+      <div class="row-between" style="font-size:12px;color:var(--t3)"><span>输出区</span><span class="mono">${(S.textEncOut || '').length} 字符</span></div>
       <textarea class="glass-input" rows="5" readonly placeholder="输出结果...">${esc(S.textEncOut)}</textarea>
       <div><button class="btn-ghost" data-act="copy-text" data-text="${esc(S.textEncOut)}" data-label="已复制转换结果">${icon('copy', 13)} 复制结果</button></div>
     </div>`;
@@ -232,7 +270,7 @@ export function renderLabToolDetail(S) {
     body = `<div class="glass-card col" style="padding:20px;gap:12px">
       <div class="row-between" style="flex-wrap:wrap;gap:8px">
         <div style="font-size:18px;font-weight:700">AI CLI 工具管理器</div>
-        <div class="row">
+        <div class="row" style="flex-wrap:wrap">
           <button class="btn-ghost" data-act="ai-check-updates" ${S.aiToolsBusy ? 'disabled' : ''}>${S.aiToolsBusy ? '检查中...' : '检查更新'}</button>
           <button class="btn-ghost" data-act="ai-update-all">全部更新</button>
           <button class="btn-ghost" data-act="ai-create-shortcuts">创建桌面快捷方式</button>
@@ -240,15 +278,16 @@ export function renderLabToolDetail(S) {
       </div>
       <div class="col" style="gap:9px">
         ${(S.aiTools || []).map((t) => {
-          const hasUpd = t.installed && t.latest_version && t.local_version && t.latest_version !== t.local_version;
-          return `<div class="glass-card-sm specular-card row" style="padding:13px 16px;gap:12px">
+          const curVer = t.version || t.local_version || '';
+          const hasUpd = t.installed && t.latest_version && curVer && t.latest_version !== curVer;
+          return `<div class="inset-card row" style="padding:13px 16px;gap:12px">
             <div class="news-icon" style="width:40px;height:40px">${icon('terminal', 18)}</div>
-            <div class="flex-1">
+            <div class="flex-1 truncate">
               <div class="row" style="gap:7px"><b>${esc(t.name)}</b><span class="${t.installed ? 'badge-accent' : 'badge-neutral'}">${t.installed ? '已安装' : '未安装'}</span>${hasUpd ? `<span class="badge-warn">可更新 ${esc(t.latest_version)}</span>` : ''}</div>
-              <div style="font-size:12px;color:var(--t3);margin-top:2px">${esc(t.description)} · 本地 ${esc(t.local_version || '-')} / 最新 ${esc(t.latest_version || '-')}</div>
+              <div class="truncate" style="font-size:12px;color:var(--t3);margin-top:2px">${esc(t.description)} · 本地 ${esc(curVer || '-')} / 最新 ${esc(t.latest_version || '-')}</div>
             </div>
-            ${t.installed ? `<button class="btn-primary" style="padding:6px 14px;font-size:12px" data-act="ai-launch" data-key="${esc(t.key)}">启动</button>` : ''}
-            <button class="btn-ghost" style="padding:6px 14px;font-size:12px" data-act="ai-install" data-key="${esc(t.key)}">${t.installed ? '更新 / 重装' : '一键安装'}</button>
+            ${t.installed ? `<button class="btn-primary btn-sm" style="min-height:32px;padding:0 14px;border-radius:999px" data-act="ai-launch" data-key="${esc(t.key)}">启动</button>` : ''}
+            <button class="btn-ghost btn-sm" data-act="ai-install" data-key="${esc(t.key)}">${t.installed ? '更新 / 重装' : '一键安装'}</button>
           </div>`;
         }).join('')}
       </div>
@@ -268,55 +307,62 @@ export function renderLabToolDetail(S) {
 
 function renderNcreQuiz(S) {
   const bank = S.quizBank;
-  const prog = S.quizProgress || { answered_count: 0, correct_count: 0, wrong_ids: [], mastered_code_ids: [], chapter_stats: {} };
+  const prog = S.quizProgress || { attempted: 0, correct: 0, wrong_ids: [], mastered_code_ids: [], category_attempted: {}, category_correct: {} };
   if (!bank) return `<div class="glass-card" style="padding:28px;text-align:center;color:var(--t2)">正在载入 620 道 NCRE Python 题库...</div>`;
 
   const mode = S.quizMode || 'home';
-  const acc = prog.answered_count ? ((prog.correct_count / prog.answered_count) * 100).toFixed(1) : '0.0';
-  const nav = `<div class="row-between" style="flex-wrap:wrap;gap:10px;margin-bottom:4px">
-    <div style="font-size:19px;font-weight:700">NCRE 二级 Python 刷题（共 ${bank.choices.length + bank.codes.length} 题）</div>
-    <div class="seg-control" data-seg="quiz-mode">
-      <div class="seg-thumb"></div>
-      ${[['home', '首页概览'], ['choice', '选择题'], ['code', '操作题'], ['exam', '模拟考试'], ['wrong', `错题本 (${(prog.wrong_ids || []).length})`], ['stats', '统计分析']].map(([k, l]) =>
-        `<button class="seg-btn ${mode === k ? 'active' : ''}" data-act="quiz-mode" data-val="${k}">${l}</button>`).join('')}
+  const attempted = Number(prog.attempted ?? prog.answered_count ?? 0);
+  const correct = Number(prog.correct ?? prog.correct_count ?? 0);
+  const acc = attempted ? ((correct / attempted) * 100).toFixed(1) : '0.0';
+  const nav = `<div class="col" style="gap:10px;margin-bottom:4px">
+    <div class="row-between" style="flex-wrap:wrap;gap:8px">
+      <div style="font-size:19px;font-weight:700">NCRE 二级 Python 刷题（共 ${bank.choices.length + bank.codes.length} 题）</div>
+      <span class="${S.pythonExe ? 'badge-accent' : 'badge-neutral'}">${S.pythonExe ? `本机 Python 就绪` : '未检测到本机 Python'}</span>
+    </div>
+    <div class="vs-sub-scroll">
+      <div class="seg-control" data-seg="quiz-mode" style="width:fit-content">
+        <div class="seg-thumb"></div>
+        ${[['home', '首页概览'], ['choice', '选择题'], ['code', '操作题'], ['exam', '模拟考试'], ['wrong', `错题本 (${(prog.wrong_ids || []).length})`], ['stats', '统计分析']].map(([k, l]) =>
+          `<button class="seg-btn ${mode === k ? 'active' : ''}" data-act="quiz-mode" data-val="${k}">${l}</button>`).join('')}
+      </div>
     </div>
   </div>`;
 
   let inner = '';
   if (mode === 'home') {
     inner = `<div class="col" style="gap:14px">
-      <div class="kpi-grid" style="grid-template-columns:repeat(4,1fr)">
-        <div class="kpi-card"><div class="kpi-label">选择题库</div><div class="kpi-val">${bank.choices.length}</div></div>
-        <div class="kpi-card"><div class="kpi-label">编程操作题</div><div class="kpi-val">${bank.codes.length}</div></div>
-        <div class="kpi-card"><div class="kpi-label">累计正确率</div><div class="kpi-val" style="color:var(--accent)">${acc}%</div></div>
-        <div class="kpi-card"><div class="kpi-label">待消灭错题</div><div class="kpi-val" style="color:var(--danger)">${(prog.wrong_ids || []).length}</div></div>
+      <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(145px,1fr))">
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">选择题库</div><div class="kpi-val">${bank.choices.length}</div></div>
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">编程操作题</div><div class="kpi-val">${bank.codes.length}</div></div>
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">累计正确率</div><div class="kpi-val" style="color:var(--accent)">${acc}%</div></div>
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">待消灭错题</div><div class="kpi-val" style="color:var(--danger)">${(prog.wrong_ids || []).length}</div></div>
       </div>
-      <div class="row" style="flex-wrap:wrap">
-        <button class="btn-primary" data-act="quiz-mode" data-val="choice">开始刷选择题</button>
-        <button class="btn-ghost" data-act="quiz-mode" data-val="code">编程操作题（含本机 Python 判题）</button>
-        <button class="btn-primary" data-act="exam-start">120 分钟 100 分全真模拟考</button>
+      <div class="row" style="flex-wrap:wrap;gap:10px">
+        <button class="btn-primary" data-act="exam-start">${icon('sparkles', 14)} 120 分钟 100 分全真模拟考</button>
+        <button class="btn-ghost" data-act="quiz-mode" data-val="choice">刷选择题 (${bank.choices.length})</button>
+        <button class="btn-ghost" data-act="quiz-mode" data-val="code">编程操作题 (${bank.codes.length})</button>
       </div>
     </div>`;
   } else if (mode === 'choice') {
     const filtered = S.filteredQuizChoices();
-    const q = filtered.length ? filtered[S.quizShuffle ? ((S.quizIndex * 37 + 13) % filtered.length) : (S.quizIndex % filtered.length)] : null;
+    const q = S.currentChoiceQuestion(filtered);
     const cats = bank.choice_categories || ['全部'];
     inner = `<div class="col" style="gap:12px">
       <div class="row" style="flex-wrap:wrap;gap:6px">
-        <button class="btn-ghost ${S.quizShuffle ? 'active' : ''}" style="padding:5px 11px;font-size:12px" data-act="quiz-toggle-shuffle">乱序：${S.quizShuffle ? '开' : '关'}</button>
-        <button class="btn-ghost ${S.quizWrongOnly ? 'active' : ''}" style="padding:5px 11px;font-size:12px" data-act="quiz-toggle-wrong">只看错题：${S.quizWrongOnly ? '开' : '关'}</button>
-        <button class="btn-ghost ${S.quizRealOnly ? 'active' : ''}" style="padding:5px 11px;font-size:12px" data-act="quiz-toggle-real">仅真题：${S.quizRealOnly ? '开' : '关'}</button>
+        <button class="btn-ghost btn-sm ${S.quizShuffle ? 'active' : ''}" data-act="quiz-toggle-shuffle">乱序：${S.quizShuffle ? '开' : '关'}</button>
+        <button class="btn-ghost btn-sm ${S.quizWrongOnly ? 'active' : ''}" data-act="quiz-toggle-wrong">只看错题：${S.quizWrongOnly ? '开' : '关'}</button>
+        <button class="btn-ghost btn-sm ${S.quizRealOnly ? 'active' : ''}" data-act="quiz-toggle-real">仅真题：${S.quizRealOnly ? '开' : '关'}</button>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:5px">
-        ${cats.map((c) => `<button class="btn-ghost ${(S.quizCategory === c || (!S.quizCategory && c.startsWith('全部'))) ? 'active' : ''}" style="padding:4px 10px;font-size:11.5px;border-radius:9px" data-act="quiz-cat" data-val="${esc(c)}">${esc(c)}</button>`).join('')}
+        ${cats.map((c) => `<button class="btn-ghost btn-sm ${(S.quizChoiceCat === c || (!S.quizChoiceCat && c.startsWith('全部'))) ? 'active' : ''}" style="border-radius:9px" data-act="quiz-cat" data-val="${esc(c)}">${esc(c)}</button>`).join('')}
       </div>
-      ${q ? `<div class="glass-card-sm col" style="padding:18px;gap:12px">
-        <div class="row" style="gap:6px">
+      ${q ? `<div class="inset-card col" style="padding:18px;gap:12px">
+        <div class="row" style="gap:6px;flex-wrap:wrap">
           <span class="badge-accent">第 ${(S.quizIndex % filtered.length) + 1} / ${filtered.length} 题</span>
           <span class="badge-neutral">${esc(q.category)}</span>
           <span class="badge-neutral">${esc(q.id)}</span>
         </div>
-        <div style="font-size:15px;font-weight:600;line-height:1.65;white-space:pre-wrap">${esc(q.stem)}</div>
+        <div style="font-size:15px;font-weight:600;line-height:1.65;white-space:pre-wrap;user-select:text">${esc(q.stem)}</div>
         <div class="col" style="gap:7px">
           ${(q.options || []).map((opt, idx) => {
             const letter = ['A', 'B', 'C', 'D'][idx] || '?';
@@ -324,7 +370,7 @@ function renderNcreQuiz(S) {
             const isAns = (q.answer || '').toUpperCase() === letter;
             const picked = S.quizSelectedOpt === letter;
             const cls = answered ? (isAns ? 'btn-primary' : picked ? 'btn-danger' : 'btn-ghost') : 'btn-ghost';
-            return `<button class="${cls}" style="width:100%;justify-content:flex-start;text-align:left;border-radius:12px;padding:10px 14px" data-act="quiz-pick-opt" data-val="${letter}">${letter}. ${esc(opt)}</button>`;
+            return `<button class="${cls} quiz-opt-btn" data-act="quiz-pick-opt" data-val="${letter}"><b>${letter}.</b><span>${esc(opt)}</span></button>`;
           }).join('')}
         </div>
         ${S.quizSelectedOpt ? `<div class="glass-card-sm col" style="padding:12px 14px;gap:4px">
@@ -332,48 +378,54 @@ function renderNcreQuiz(S) {
           ${q.explanation ? `<div style="font-size:12.5px;color:var(--t2);line-height:1.55">${esc(q.explanation)}</div>` : ''}
         </div>` : ''}
         <div class="row">
-          <button class="btn-ghost" data-act="quiz-prev">上一题</button>
+          <button class="btn-ghost" data-act="quiz-prev" ${S.quizIndex <= 0 ? 'disabled' : ''}>上一题</button>
           <button class="btn-ghost" data-act="quiz-restart">重来一轮</button>
           <button class="btn-primary" data-act="quiz-next">下一题</button>
         </div>
-      </div>` : `<div class="glass-card-sm" style="padding:24px;color:var(--t3)">当前筛选条件下暂无题目</div>`}
+      </div>` : `<div class="inset-card" style="padding:24px;color:var(--t3)">当前筛选条件下暂无题目</div>`}
     </div>`;
   } else if (mode === 'code') {
     const filtered = S.filteredQuizCodes();
     const q = filtered.length ? filtered[S.quizIndex % filtered.length] : null;
     const mastered = q && (prog.mastered_code_ids || []).includes(q.id);
-    inner = q ? `<div class="glass-card-sm col" style="padding:18px;gap:11px">
-      <div class="row-between" style="flex-wrap:wrap;gap:6px">
-        <div class="row" style="gap:6px">
-          <span class="badge-accent">操作题 ${(S.quizIndex % filtered.length) + 1} / ${filtered.length}</span>
-          <span class="badge-neutral">${esc(q.category)}</span>
-          <span class="badge-neutral">${esc(q.id)}</span>
-          ${mastered ? '<span class="badge-accent">已掌握</span>' : ''}
+    const codeCats = bank.code_categories || ['全部', ...Array.from(new Set(bank.codes.map((c) => c.category)))];
+    inner = `<div class="col" style="gap:10px">
+      <div style="display:flex;flex-wrap:wrap;gap:5px">
+        ${codeCats.map((c) => `<button class="btn-ghost btn-sm ${(S.quizCodeCat === c || (!S.quizCodeCat && c.startsWith('全部'))) ? 'active' : ''}" style="border-radius:9px" data-act="quiz-code-cat" data-val="${esc(c)}">${esc(c)}</button>`).join('')}
+      </div>
+      ${q ? `<div class="inset-card col" style="padding:18px;gap:11px">
+        <div class="row-between" style="flex-wrap:wrap;gap:6px">
+          <div class="row" style="gap:6px;flex-wrap:wrap">
+            <span class="badge-accent">操作题 ${(S.quizIndex % filtered.length) + 1} / ${filtered.length}</span>
+            <span class="badge-neutral">${esc(q.category)}</span>
+            <span class="badge-neutral">${esc(q.id)}</span>
+            ${mastered ? '<span class="badge-accent">已掌握</span>' : ''}
+          </div>
+          <span class="${S.pythonExe ? 'badge-accent' : 'badge-neutral'}">${S.pythonExe ? `Python 就绪 (${esc(S.pythonExe)})` : '未检测到本机 Python'}</span>
         </div>
-        <span class="${S.pythonExe ? 'badge-accent' : 'badge-neutral'}">${S.pythonExe ? `Python 就绪 (${esc(S.pythonExe)})` : '未检测到本机 Python'}</span>
-      </div>
-      <div style="font-size:14.5px;line-height:1.65;white-space:pre-wrap">${esc(q.stem)}</div>
-      <textarea class="glass-input" rows="8" placeholder="输入 Python 代码..." data-bind="quizCodeInput">${esc(S.quizCodeInput)}</textarea>
-      <input class="glass-input mono" placeholder="标准输入 stdin（含 input() 时填写）" value="${esc(S.quizStdinInput)}" data-bind="quizStdinInput" />
-      <div class="row" style="flex-wrap:wrap">
-        <button class="btn-primary" data-act="quiz-run-py" ${S.quizPyRunning ? 'disabled' : ''}>${S.quizPyRunning ? '运行中...' : '运行本机 Python'}</button>
-        <button class="btn-ghost" data-act="quiz-toggle-ref">${S.quizShowRef ? '隐藏参考答案' : '看参考答案'}</button>
-        <button class="btn-ghost ${mastered ? 'active' : ''}" data-act="quiz-master" data-id="${esc(q.id)}">${mastered ? '已掌握' : '标记已掌握'}</button>
-        <div class="flex-1"></div>
-        <button class="btn-ghost" data-act="quiz-prev">上一题</button>
-        <button class="btn-ghost" data-act="quiz-next">下一题</button>
-      </div>
-      ${S.quizPyResult ? `<div class="glass-card-sm mono col" style="padding:12px;gap:6px;font-size:12px">
-        <div style="font-weight:700;color:${S.quizPyResult.ok && S.quizPyResult.matched_expected !== false ? 'var(--success)' : 'var(--danger)'}">${S.quizPyResult.ok ? `${esc(S.quizPyResult.python_cmd)} 运行成功` : '运行失败'}${S.quizPyResult.matched_expected === true ? ' · 自动判题通过！' : S.quizPyResult.matched_expected === false ? ' · 输出与期望不匹配' : ''}</div>
-        ${S.quizPyResult.stdout ? `<pre style="white-space:pre-wrap">STDOUT:\n${esc(S.quizPyResult.stdout)}</pre>` : ''}
-        ${S.quizPyResult.stderr ? `<pre style="white-space:pre-wrap;color:var(--danger)">STDERR:\n${esc(S.quizPyResult.stderr)}</pre>` : ''}
-      </div>` : ''}
-      ${S.quizShowRef ? `<div class="glass-card-sm col" style="padding:12px;gap:6px"><b style="color:var(--accent);font-size:12.5px">参考答案 / 模板</b><pre class="mono" style="font-size:12px;white-space:pre-wrap">${esc(q.reference || q.template || '开放题')}</pre></div>` : ''}
-    </div>` : `<div class="glass-card-sm" style="padding:24px;color:var(--t3)">暂无匹配操作题</div>`;
+        <div style="font-size:14.5px;line-height:1.65;white-space:pre-wrap;user-select:text">${esc(q.stem)}</div>
+        <textarea class="glass-input" rows="8" placeholder="输入 Python 代码..." data-bind="quizCodeInput">${esc(S.quizCodeInput)}</textarea>
+        <input class="glass-input mono" placeholder="标准输入 stdin（含 input() 时填写）" value="${esc(S.quizStdinInput)}" data-bind="quizStdinInput" />
+        <div class="row" style="flex-wrap:wrap">
+          <button class="btn-primary" data-act="quiz-run-py" ${S.quizPyRunning ? 'disabled' : ''}>${S.quizPyRunning ? '运行中...' : '运行本机 Python'}</button>
+          <button class="btn-ghost" data-act="quiz-toggle-ref">${S.quizShowRef ? '隐藏参考答案' : '看参考答案'}</button>
+          <button class="btn-ghost ${mastered ? 'active' : ''}" data-act="quiz-master" data-id="${esc(q.id)}">${mastered ? '已掌握' : '标记已掌握'}</button>
+          <div class="flex-1"></div>
+          <button class="btn-ghost" data-act="quiz-prev" ${S.quizIndex <= 0 ? 'disabled' : ''}>上一题</button>
+          <button class="btn-ghost" data-act="quiz-next">下一题</button>
+        </div>
+        ${S.quizPyResult ? `<div class="glass-card-sm mono col" style="padding:12px;gap:6px;font-size:12px">
+          <div style="font-weight:700;color:${S.quizPyResult.ok && S.quizPyResult.matched_expected !== false ? 'var(--success)' : 'var(--danger)'}">${S.quizPyResult.ok ? `${esc(S.quizPyResult.python_cmd)} 运行成功` : '运行失败'}${S.quizPyResult.matched_expected === true ? ' · 自动判题通过！' : S.quizPyResult.matched_expected === false ? ' · 输出与期望不匹配' : ''}</div>
+          ${S.quizPyResult.stdout ? `<pre style="white-space:pre-wrap">STDOUT:\n${esc(S.quizPyResult.stdout)}</pre>` : ''}
+          ${S.quizPyResult.stderr ? `<pre style="white-space:pre-wrap;color:var(--danger)">STDERR:\n${esc(S.quizPyResult.stderr)}</pre>` : ''}
+        </div>` : ''}
+        ${S.quizShowRef ? `<div class="glass-card-sm col" style="padding:12px;gap:6px"><b style="color:var(--accent);font-size:12.5px">参考答案 / 模板</b><pre class="mono" style="font-size:12px;white-space:pre-wrap;user-select:text">${esc(q.reference || q.template || '开放题')}</pre></div>` : ''}
+      </div>` : `<div class="inset-card" style="padding:24px;color:var(--t3)">暂无匹配操作题</div>`}
+    </div>`;
   } else if (mode === 'exam') {
     const paper = S.examPaper;
     if (!paper) {
-      inner = `<div class="glass-card-sm col" style="padding:28px;align-items:center;gap:12px">
+      inner = `<div class="inset-card col" style="padding:28px;align-items:center;gap:12px;text-align:center">
         <div style="font-size:18px;font-weight:700">NCRE Python 二级全真模拟考试</div>
         <div style="font-size:13px;color:var(--t2)">公共基础 10×1 + Python 选择 30×1 + 基本操作 3×5 + 简单应用 2×12.5 + 综合应用 1×20 = 100 分 · 限时 120 分钟</div>
         <button class="btn-primary" data-act="exam-start">生成试卷并开考</button>
@@ -398,9 +450,10 @@ function renderNcreQuiz(S) {
               const cls = paper.submitted
                 ? ((q.answer || '').toUpperCase() === l ? 'btn-primary' : picked === l ? 'btn-danger' : 'btn-ghost')
                 : (picked === l ? 'btn-primary' : 'btn-ghost');
-              return `<button class="${cls}" style="width:100%;justify-content:flex-start;text-align:left;border-radius:12px;padding:10px 14px" data-act="exam-pick" data-idx="${cur}" data-val="${l}">${l}. ${esc(o)}</button>`;
+              return `<button class="${cls} quiz-opt-btn" data-act="exam-pick" data-idx="${cur}" data-val="${l}"><b>${l}.</b><span>${esc(o)}</span></button>`;
             }).join('')}
           </div>
+          ${paper.submitted && q.explanation ? `<div class="glass-card-sm" style="padding:10px 13px;font-size:12.5px;color:var(--t2)">解析：${esc(q.explanation)}</div>` : ''}
         </div>`;
       } else {
         const ci = cur - paper.choices.length;
@@ -412,14 +465,15 @@ function renderNcreQuiz(S) {
           <div class="row" style="gap:6px"><span class="badge-accent">编程题 第 ${ci + 1} 题 (${w}分)</span><span class="badge-neutral">${esc(q.category)}</span></div>
           <div style="font-size:14.5px;line-height:1.6;white-space:pre-wrap">${esc(q.stem)}</div>
           <textarea class="glass-input" rows="7" data-exam-code="${ci}">${esc(codeVal)}</textarea>
-          <div class="row"><span style="font-size:12px;color:var(--t3)">自评得分档位：</span>
+          <div class="row" style="flex-wrap:wrap"><span style="font-size:12px;color:var(--t3)">自评得分档位：</span>
             ${[[0, '0% 不会'], [50, '50% 会一半'], [100, '100% 完整写出']].map(([r, l]) =>
-              `<button class="btn-ghost ${rate === r ? 'active' : ''}" style="padding:5px 11px;font-size:12px" data-act="exam-rate" data-idx="${ci}" data-val="${r}">${l}</button>`).join('')}
+              `<button class="btn-ghost btn-sm ${rate === r ? 'active' : ''}" data-act="exam-rate" data-idx="${ci}" data-val="${r}">${l}</button>`).join('')}
           </div>
+          ${paper.submitted ? `<div class="glass-card-sm col" style="padding:12px;gap:6px"><b style="color:var(--accent);font-size:12.5px">参考答案</b><pre class="mono" style="font-size:12px;white-space:pre-wrap">${esc(q.reference || q.template || '开放题')}</pre></div>` : ''}
         </div>`;
       }
       inner = `<div class="exam-layout">
-        <div class="glass-card-sm col" style="padding:14px;gap:10px">
+        <div class="inset-card col" style="padding:14px;gap:10px">
           <div class="mono" style="font-size:20px;font-weight:700;color:var(--accent)">剩余时间 ${mins}:${secs}</div>
           <div style="font-size:12px;color:var(--t3)">已答 ${answered} / ${total} 题</div>
           ${paper.submitted ? `<div class="badge-accent" style="padding:6px 10px;font-size:13px">总分：${(paper.choice_score + paper.code_score).toFixed(1)} / 100</div>` : ''}
@@ -433,11 +487,11 @@ function renderNcreQuiz(S) {
             ? `<button class="btn-primary" style="width:100%" data-act="exam-start">再考一套新卷</button>`
             : `<button class="btn-primary" style="width:100%" data-act="exam-submit">交卷并自动评分</button>`}
         </div>
-        <div class="glass-card-sm col" style="padding:18px;gap:14px">
+        <div class="inset-card col" style="padding:18px;gap:14px">
           ${qPanel}
           <div class="row" style="margin-top:auto">
-            <button class="btn-ghost" data-act="exam-jump" data-idx="${Math.max(0, cur - 1)}">上一题</button>
-            <button class="btn-primary" data-act="exam-jump" data-idx="${Math.min(total - 1, cur + 1)}">下一题</button>
+            <button class="btn-ghost" data-act="exam-jump" data-idx="${Math.max(0, cur - 1)}" ${cur <= 0 ? 'disabled' : ''}>上一题</button>
+            <button class="btn-primary" data-act="exam-jump" data-idx="${Math.min(total - 1, cur + 1)}" ${cur >= total - 1 ? 'disabled' : ''}>下一题</button>
           </div>
         </div>
       </div>`;
@@ -446,30 +500,32 @@ function renderNcreQuiz(S) {
     const ids = prog.wrong_ids || [];
     const items = ids.map((id) => bank.choices.find((q) => q.id === id)).filter(Boolean);
     inner = `<div class="col" style="gap:10px">
-      <div class="row-between"><b>错题本（共 ${items.length} 题）</b>${items.length ? `<button class="btn-danger" data-act="quiz-clear-wrong">清空错题本</button>` : ''}</div>
+      <div class="row-between"><b>错题本（共 ${items.length} 题）</b>${items.length ? `<button class="btn-danger btn-sm" data-act="quiz-clear-wrong">清空错题本</button>` : ''}</div>
       ${items.length ? items.slice(0, 40).map((q) => `
-        <div class="glass-card-sm col" style="padding:13px 16px;gap:6px">
-          <div class="row-between"><span class="badge-neutral">${esc(q.category)} · ${esc(q.id)}</span><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="quiz-rm-wrong" data-id="${esc(q.id)}">移出错题本</button></div>
-          <div style="font-size:13.5px">${esc(q.stem)}</div>
+        <div class="inset-card col" style="padding:13px 16px;gap:6px">
+          <div class="row-between"><span class="badge-neutral">${esc(q.category)} · ${esc(q.id)}</span><button class="btn-ghost btn-sm" data-act="quiz-rm-wrong" data-id="${esc(q.id)}">移出错题本</button></div>
+          <div style="font-size:13.5px;line-height:1.55">${esc(q.stem)}</div>
           <div style="font-size:12px;color:var(--accent);font-weight:700">标准答案：${esc(q.answer)}</div>
-        </div>`).join('') : `<div class="glass-card-sm" style="padding:24px;color:var(--t3)">错题本是空的，继续保持！</div>`}
+        </div>`).join('') : `<div class="inset-card" style="padding:24px;color:var(--t3)">错题本是空的，继续保持！</div>`}
     </div>`;
   } else {
-    const entries = Object.entries(prog.chapter_stats || {});
+    const catAtt = prog.category_attempted || {};
+    const catCor = prog.category_correct || {};
+    const entries = Object.keys(catAtt).map((ch) => [ch, [Number(catAtt[ch] || 0), Number(catCor[ch] || 0)]]);
     inner = `<div class="col" style="gap:12px">
-      <div class="row-between"><b>分章节正确率统计</b><button class="btn-danger" data-act="quiz-reset-all">重置全部进度（自动备份）</button></div>
-      <div class="kpi-grid" style="grid-template-columns:repeat(3,1fr)">
-        <div class="kpi-card"><div class="kpi-label">总答题数</div><div class="kpi-val">${prog.answered_count}</div></div>
-        <div class="kpi-card"><div class="kpi-label">正确率</div><div class="kpi-val" style="color:var(--accent)">${acc}%</div></div>
-        <div class="kpi-card"><div class="kpi-label">已掌握编程题</div><div class="kpi-val">${(prog.mastered_code_ids || []).length} / ${bank.codes.length}</div></div>
+      <div class="row-between"><b>分章节正确率统计</b><button class="btn-danger btn-sm" data-act="quiz-reset-all">重置全部进度（自动备份）</button></div>
+      <div class="kpi-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr))">
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">总答题数</div><div class="kpi-val">${attempted}</div></div>
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">正确率</div><div class="kpi-val" style="color:var(--accent)">${acc}%</div></div>
+        <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">已掌握编程题</div><div class="kpi-val">${(prog.mastered_code_ids || []).length} / ${bank.codes.length}</div></div>
       </div>
       ${entries.map(([ch, [a, c]]) => {
         const pct = a ? Math.round((c / a) * 100) : 0;
-        return `<div class="glass-card-sm col" style="padding:12px 14px;gap:6px">
+        return `<div class="inset-card col" style="padding:12px 14px;gap:6px">
           <div class="row-between"><span style="font-weight:600;font-size:13px">${esc(ch)}</span><span class="mono" style="font-size:12px;color:var(--accent)">${c}/${a} (${pct}%)</span></div>
           <div class="splash-track" style="width:100%"><div class="splash-fill" style="width:${pct}%"></div></div>
         </div>`;
-      }).join('') || `<div class="glass-card-sm" style="padding:20px;color:var(--t3)">开始做题后自动统计各章节掌握率。</div>`}
+      }).join('') || `<div class="inset-card" style="padding:20px;color:var(--t3)">开始做题后自动统计各章节掌握率。</div>`}
     </div>`;
   }
 
@@ -543,23 +599,28 @@ export function renderSettings(S) {
           </div>
           <div class="row" style="gap:10px;flex-wrap:wrap">
             <span style="width:68px;font-size:13px;color:var(--t2)">自定义</span>
+            <input type="color" class="color-swatch-picker" value="${esc(parseHex(c.custom_accent_hex) ? c.custom_accent_hex : '#10B981')}" data-bind="custom_accent_hex" />
             <input class="glass-input mono pill" style="width:118px;padding:6px 12px" placeholder="#RRGGBB" value="${esc(c.custom_accent_hex)}" data-bind="custom_accent_hex" />
             <button class="btn-primary" style="padding:6px 16px;font-size:12.5px" data-act="apply-custom-accent">应用</button>
-            <div style="width:8px"></div>
-            <button class="ios-switch ${c.follow_system_accent ? 'on' : ''}" data-act="toggle-sys-accent"></button>
-            <span style="font-size:12.5px;color:var(--t2)">跟随系统强调色</span>
-            <div style="width:8px"></div>
-            <button class="ios-switch ${c.enable_specular_highlight ? 'on' : ''}" data-act="toggle-specular"></button>
-            <span style="font-size:12.5px;color:var(--t2)">镜面追光</span>
           </div>
+        </div>
+
+        <div class="settings-row row-between">
+          <div><div style="font-size:14px;font-weight:600">跟随 Windows 系统强调色</div><div style="font-size:11.5px;color:var(--t3)">自动同步系统主题色彩并派生液态玻璃渐变</div></div>
+          <button class="ios-switch ${c.follow_system_accent ? 'on' : ''}" data-act="toggle-sys-accent"></button>
+        </div>
+
+        <div class="settings-row row-between">
+          <div><div style="font-size:14px;font-weight:600">液态玻璃镜面追光</div><div style="font-size:11.5px;color:var(--t3)">卡片边缘随光标位置实时折射微光，低配机可关闭以节省 GPU</div></div>
+          <button class="ios-switch ${c.enable_specular_highlight ? 'on' : ''}" data-act="toggle-specular"></button>
         </div>
 
         <div class="settings-row clickable" data-act="pick-bg-image">
           <span style="color:var(--accent)">${icon('palette', 17)}</span>
           <span style="font-size:14.5px;font-weight:600">背景图片</span>
           <div class="flex-1"></div>
-          <span class="truncate" style="max-width:300px;font-size:12.5px;color:var(--t2)">${c.background_image_path ? esc(c.background_image_path) : '内置默认壁纸'}</span>
-          ${c.background_image_path ? `<button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="clear-bg-image">清除</button>` : ''}
+          <span class="truncate" style="max-width:300px;font-size:12.5px;color:var(--t2)">${c.background_image_path ? esc(maskPath(c.background_image_path, c.privacy_mode)) : '内置默认壁纸'}</span>
+          ${c.background_image_path ? `<button class="btn-ghost btn-sm" data-act="clear-bg-image">清除</button>` : ''}
           <span style="color:var(--t3)">${icon('chevronRight', 15)}</span>
         </div>
 
@@ -568,15 +629,14 @@ export function renderSettings(S) {
           <input type="range" class="glass-slider" min="5" max="92" step="5" value="${bgOpPct}" style="--pct:${sliderPct(bgOpPct, 5, 92)}" data-slider="background_opacity_pct" />
         </div>
 
-        <div class="settings-row" style="gap:20px">
-          <div class="flex-1 col" style="gap:6px">
-            <div class="row-between"><span style="font-size:13px;font-weight:600">液态玻璃通透度</span><span class="mono" style="font-size:12px;color:var(--t2)">${glassPct}%</span></div>
-            <input type="range" class="glass-slider" min="0" max="100" step="2" value="${glassPct}" style="--pct:${sliderPct(glassPct, 0, 100)}" data-slider="glass_transparency_pct" />
-          </div>
-          <div class="flex-1 col" style="gap:6px">
-            <div class="row-between"><span style="font-size:13px;font-weight:600">背景高斯模糊（GPU 实时）</span><span class="mono" style="font-size:12px;color:var(--t2)">${blurPx} px</span></div>
-            <input type="range" class="glass-slider" min="0" max="48" step="2" value="${blurPx}" style="--pct:${sliderPct(blurPx, 0, 48)}" data-slider="background_blur" />
-          </div>
+        <div class="settings-row col" style="align-items:stretch;gap:8px">
+          <div class="row-between"><span style="font-size:14px;font-weight:600">液态玻璃通透度</span><span class="mono" style="font-size:13px;color:var(--t2)">${glassPct}%</span></div>
+          <input type="range" class="glass-slider" min="0" max="100" step="2" value="${glassPct}" style="--pct:${sliderPct(glassPct, 0, 100)}" data-slider="glass_transparency_pct" />
+        </div>
+
+        <div class="settings-row col" style="align-items:stretch;gap:8px">
+          <div class="row-between"><span style="font-size:14px;font-weight:600">背景高斯模糊（GPU 实时）</span><span class="mono" style="font-size:13px;color:var(--t2)">${blurPx} px</span></div>
+          <input type="range" class="glass-slider" min="0" max="48" step="2" value="${blurPx}" style="--pct:${sliderPct(blurPx, 0, 48)}" data-slider="background_blur" />
         </div>
       </div>
     </div>
@@ -601,13 +661,19 @@ export function renderSettings(S) {
           <div class="row-between"><span style="font-size:13.5px;font-weight:600">最大并发下载线程</span><b class="mono">${maxThreads} 线程</b></div>
           <input type="range" class="glass-slider" min="4" max="128" step="4" value="${maxThreads}" style="--pct:${sliderPct(maxThreads, 4, 128)}" data-slider="max_download_threads" />
         </div>
-        <div class="settings-row" style="gap:8px">
-          <input class="glass-input flex-1 mono" style="font-size:12px" value="${esc(c.modrinth_api_url)}" data-bind="modrinth_api_url" placeholder="Modrinth API URL" />
-          <button class="btn-ghost" data-act="reset-modrinth-url">重置默认</button>
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div><div style="font-size:13.5px;font-weight:600">自定义 Modrinth API 端点</div><div style="font-size:11.5px;color:var(--t3)">留空则自动根据上方 MCIM 开关选择国内镜像或官方源</div></div>
+          <div class="row" style="gap:8px">
+            <input class="glass-input flex-1 mono" style="font-size:12px" value="${esc(c.modrinth_api_url)}" data-bind="modrinth_api_url" placeholder="留空自动使用 MCIM / 官方源" />
+            <button class="btn-ghost" data-act="reset-modrinth-url">恢复自动</button>
+          </div>
         </div>
-        <div class="settings-row" style="gap:8px">
-          <input class="glass-input flex-1 mono" style="font-size:12px" value="${esc(c.curseforge_api_key)}" data-bind="curseforge_api_key" placeholder="CurseForge API Key（选填）" />
-          <button class="btn-ghost" data-act="open-url" data-url="https://console.curseforge.com/?#/api-keys">打开申请页面</button>
+        <div class="settings-row col" style="align-items:stretch;gap:7px">
+          <div><div style="font-size:13.5px;font-weight:600">CurseForge API Key（选填）</div><div style="font-size:11.5px;color:var(--t3)">填入后可在资源中心直接检索并安装 CurseForge 模组与整合包</div></div>
+          <div class="row" style="gap:8px">
+            <input class="glass-input flex-1 mono" style="font-size:12px" value="${esc(c.curseforge_api_key)}" data-bind="curseforge_api_key" placeholder="$2a$10$..." />
+            <button class="btn-ghost" data-act="open-url" data-url="https://console.curseforge.com/?#/api-keys">申请 Key</button>
+          </div>
         </div>
       </div>
     </div>

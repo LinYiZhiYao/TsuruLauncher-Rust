@@ -28,7 +28,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 | 维度 | [WPF 版 (`TsuruLauncher`)](https://github.com/LinYiZhiYao/TsuruLauncher) | **Rust 版 (`TsuruLauncher-Rust`)（当前仓库）** |
 |------|------|------|
 | **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
-| **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~4.8 MB**（复用系统 WebView2） |
+| **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~5.4 MB**（复用系统 WebView2） |
 | **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
 | **同步版本** | `v1.2.0` | `v1.2.0` |
 | **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
@@ -108,7 +108,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 | 文件 | 说明 |
 |------|------|
-| `Tsuru-Launcher-Rust-Setup-v1.2.0.exe` | **安装版（推荐）**：仅 ~4.8 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
+| `Tsuru-Launcher-Rust-Setup-v1.2.0.exe` | **安装版（推荐）**：仅 ~5.4 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
 | `Tsuru-Rust-v1.2.0.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
 | `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
 
@@ -173,11 +173,14 @@ TsuruLauncher-Rust/
 
 ## 版本历史
 
-### v1.2.0 — Rust + Tauri v2 全量对等首版（与 WPF v1.2.0 同步）
+### v1.2.0 — Rust + Tauri v2 全量对等与深度打磨版（与 WPF v1.2.0 同步）
 
-- **全量功能 1:1 对齐 WPF v1.2.0**：完整涵盖微软正版 / 外置 / 离线登录（DPAPI 加密）、多实例管理、全加载器安装、Modrinth / CurseForge + MCIM 国内镜像双源资源站（含「热门 / 最新」精选双区与 3 列网格）、`.mrpack` 拖放导入导出、Three.js 3D 皮肤预览、6 栏版本设置、服务器 Ping 直连、`Ctrl+K` 快捷命令面板、实时启动日志与 `mclo.gs` 脱敏分享、实验室 8 工具与 620 题 NCRE Python 刷题模拟考。
-- **iOS 26 液态玻璃 × 2026 高定缎面重塑**：全站零原生 `<select>` 下拉框（全自绘毛玻璃弹层）、右侧 18 类别 **X+Y 双轴斜向飞跃筛选芯片**、8 组现代珠宝色板（含曜石黑）单行排布、GPU 实时高斯模糊与双层光标镜面追光。
-- **极致原生体积与零警告编译**：Rust ThinLTO 优化输出 ~11 MB 单文件可执行程序，全库 **0 编译警告 / 0 错误**，内置隐私模式路径脱敏。
+- **Apple iOS 26 × Linear 视觉体系全面升级**：浅色冷霜画布分层与多层光学阴影、内嵌磨砂分段轨道 + 悬浮缎面白滑块（彻底告别大面积荧光色堆砌）、防双重模糊 `.inset-card` 层级、Apple Spotlight 无边框 `Ctrl+K` 面板、macOS 风格实时启动日志终端、结构化 Java 运行时卡片（含版本/发行商与推荐标签）、`localStorage` 同步主题缓存（零启动闪烁）。
+- **50 项前后端实测 Bug 彻底清零**：
+  - **Rust 后端**：补齐 Quilt / NeoForge 完整加载器安装与 Forge / OptiFine CLI 自动安装；修复 Forge 1.17+ `--add-opens` 参数去重崩溃、MC ≤ 1.12.2 重复参数与 `--server/--port` 直连、Java 21~23 分代 ZGC 版本判断、`assets/objects` 24 路并发拉取与库 SHA-1 校验、3000 行滑动窗口防卡死日志流与 GBK 防崩；`ShellExecuteW` 原生打开链接修复微软 OAuth `&` 截断；PowerShell 对话框全量 UTF-8 修复中文路径乱码；`.mrpack` 导入导出 Zip Slip 严格拦截与加载器依赖写入；128×128 高清皮肤缩略图 UV 缩放；Modrinth `/versions?ids` 批量拉取最新 40 版本提速 30 倍（根治 MCIM 大项目详情超时空白）与完整 CurseForge 详情页支持；Mojang / BMCLAPI 版本清单双源并发竞速 + 磁盘离线缓存；版本目录 `WalkDir` 深度扩容至 6 层自动发现官方内置 Java 运行时。
+  - **前端全页面**：修复 Modrinth 一键安装 `primary_file_url`、崩溃日志 `explanation`/`fix_hint`、NCRE 620 题统计/真题筛选/Fisher-Yates 真乱序/自动判题、最近世界存档字段、AI 工具本地版本号、模组大小与版本显示、版本设置真正按实例独立持久化、下载失败任务真实重试、安装进度与后台配置实时事件同步、弹窗缩放态 FLIP 滑块像素级对齐、滚轮惯性与拖动滚动条冲突。
+- **全量功能 1:1 对齐 WPF v1.2.0**：微软正版 / 外置 / 离线登录（DPAPI 加密）、多实例管理、全加载器安装、Modrinth / CurseForge + MCIM 国内镜像双源资源站、`.mrpack` 拖放导入导出、Three.js 3D 皮肤预览与自动续期上传、6 栏版本设置、服务器 Ping 直连、`Ctrl+K` 快捷命令面板、实时启动日志与 `mclo.gs` 脱敏分享、实验室 8 工具与 620 题 NCRE Python 刷题模拟考。
+- **极致原生体积与零警告编译**：Rust ThinLTO 优化输出轻量化单文件可执行程序，全库 **0 编译警告 / 0 错误**，内置隐私模式用户名与路径全脱敏。
 
 ## 姊妹仓库与鸣谢
 

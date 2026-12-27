@@ -38,7 +38,7 @@ pub struct CodeQuestion {
     pub template: String,
     #[serde(default)]
     pub reference: String,
-    #[serde(default, rename = "expectedOutput")]
+    #[serde(default, alias = "expectedOutput")]
     pub expected_output: String,
     #[serde(default)]
     pub source: String,
@@ -368,11 +368,22 @@ pub async fn run_python_code(code: &str, stdin_text: &str, expected_output: &str
         };
     }
 
-    let mut candidates: Vec<String> = vec!["python".into(), "py".into(), "python3".into()];
+    let mut candidates: Vec<String> = Vec::new();
+    if let Some(detected) = detect_python_exe() {
+        candidates.push(detected);
+    }
+    for c in ["py", "python3", "python"] {
+        if !candidates.iter().any(|x| x.eq_ignore_ascii_case(c)) {
+            candidates.push(c.into());
+        }
+    }
     if let Some(local) = dirs::data_local_dir() {
-        for v in ["Python313", "Python312", "Python311", "Python310"] {
+        for v in ["Python313", "Python312", "Python311", "Python310", "Python39"] {
             let p = local.join("Programs").join("Python").join(v).join("python.exe");
-            if p.is_file() { candidates.push(p.to_string_lossy().to_string()); }
+            if p.is_file() {
+                let s = p.to_string_lossy().to_string();
+                if !candidates.contains(&s) { candidates.push(s); }
+            }
         }
     }
 
@@ -383,7 +394,8 @@ pub async fn run_python_code(code: &str, stdin_text: &str, expected_output: &str
             .arg(&temp_file)
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped());
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000);
         if let Ok(mut child) = cmd.spawn() {

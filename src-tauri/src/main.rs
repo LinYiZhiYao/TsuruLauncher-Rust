@@ -53,6 +53,10 @@ fn parse_cli() -> CliBootstrap {
                 cli.quiz_mode = Some(args[i + 1].clone());
                 i += 1;
             }
+            "--launch" if i + 1 < args.len() => {
+                cli.launch_version = Some(args[i + 1].clone());
+                i += 1;
+            }
             "--screenshot" if i + 1 < args.len() => {
                 cli.screenshot_path = Some(args[i + 1].clone());
                 i += 1;

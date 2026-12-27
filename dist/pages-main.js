@@ -61,7 +61,7 @@ export function renderMarkdown(md) {
     return `@@CODEBLOCK_${idx}@@`;
   });
 
-  // Convert simple HTML <img> / <br> / <a href> from Modrinth descriptions cleanly
+  // Convert simple HTML <img> / <a href> / <br> from Modrinth/CurseForge descriptions cleanly
   const imgTokens = [];
   src = src.replace(/<img[^>]*src=["']([^"']+)["'][^>]*>/gi, (_, url) => {
     if (!/^https?:\/\//i.test(url)) return '';
@@ -69,27 +69,38 @@ export function renderMarkdown(md) {
     imgTokens.push(`<img src="${esc(url)}" loading="lazy" alt="" />`);
     return `@@IMG_${idx}@@`;
   });
+  src = src.replace(/<a[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, url, inner) => {
+    const label = inner.replace(/<[^>]+>/g, '').trim() || url;
+    return `[${label}](${url})`;
+  });
   src = src.replace(/<br\s*\/?>/gi, '\n');
   src = src.replace(/<\/?(?:p|div|center|span|details|summary|table|thead|tbody|tr|td|th|h[1-6]|ul|ol|li|b|strong|i|em|a)[^>]*>/gi, (tag) => {
-    const aMatch = tag.match(/^<a[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>/i);
-    if (aMatch) return `[link:${aMatch[1]}] `;
     if (/^<\/?(?:p|div|br|tr|h[1-6]|li)/i.test(tag)) return '\n';
     return '';
   });
 
   const inline = (line) => {
     let s = esc(line);
-    // Images: ![alt](url)
-    s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, url) => `<img src="${url}" alt="${alt}" loading="lazy" />`);
-    // Links: [text](url)
-    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, txt, url) => `<a href="#" data-act="open-url" data-url="${url}">${txt}</a>`);
+    const linkTokens = [];
+    // Extract images & links first so underscores in URLs never trigger bold/italic!
+    s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, url) => {
+      const idx = linkTokens.length;
+      linkTokens.push(`<img src="${url}" alt="${alt}" loading="lazy" />`);
+      return `@@LNK_${idx}@@`;
+    });
+    s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, txt, url) => {
+      const idx = linkTokens.length;
+      linkTokens.push(`<a href="#" data-act="open-url" data-url="${url}">${txt}</a>`);
+      return `@@LNK_${idx}@@`;
+    });
     // Inline code
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
     // Bold & italic
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
     s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
-    // Restore extracted HTML images
+    // Restore links & images
+    s = s.replace(/@@LNK_(\d+)@@/g, (_, i) => linkTokens[Number(i)] || '');
     s = s.replace(/@@IMG_(\d+)@@/g, (_, i) => imgTokens[Number(i)] || '');
     return s;
   };
@@ -112,10 +123,10 @@ export function renderMarkdown(md) {
 
     if (/^[-*_]{3,}$/.test(line)) { closeLists(); out.push('<hr/>'); continue; }
 
-    const hMatch = line.match(/^(#{1,4})\s+(.+)$/);
+    const hMatch = line.match(/^(#{1,6})\s+(.+)$/);
     if (hMatch) {
       closeLists();
-      const lvl = hMatch[1].length;
+      const lvl = Math.min(4, hMatch[1].length);
       out.push(`<h${lvl}>${inline(hMatch[2])}</h${lvl}>`);
       continue;
     }
@@ -155,7 +166,7 @@ export function renderHomeFloatCapsule(S) {
   if (S.homeEditMode && !S.cfg.home_minimal) {
     return `<div class="home-float-capsule">
       <button class="btn-ghost ${S.cfg.home_compact ? 'active' : ''}" style="padding:5px 11px;font-size:12px" data-act="toggle-home-compact">${S.cfg.home_compact ? '紧凑：开' : '紧凑模式'}</button>
-      <button class="btn-ghost" style="padding:5px 11px;font-size:12px" data-act="undo-home-widgets" ${S.homeUndoStack.length ? '' : 'disabled style="opacity:.45"'}>撤销</button>
+      <button class="btn-ghost" style="padding:5px 11px;font-size:12px" data-act="undo-home-widgets" ${S.homeUndoStack.length ? '' : 'disabled'}>撤销${S.homeUndoStack.length ? ` (${S.homeUndoStack.length})` : ''}</button>
       <button class="btn-ghost" style="padding:5px 11px;font-size:12px" data-act="reset-home-widgets">重置布局</button>
       <button class="btn-primary" style="padding:6px 14px;font-size:12px" data-act="toggle-home-edit">完成编辑</button>
     </div>`;
@@ -207,13 +218,13 @@ export function renderHomeInner(S) {
   const cards = widgets.map(({ w, idx }) => {
     const spanCls = w.span >= 2 ? 'span-2' : '';
     const editBar = S.homeEditMode
-      ? `<div class="row" style="margin-bottom:8px;padding-bottom:6px;border-bottom:1px dashed var(--accent-border)">
+      ? `<div class="row" style="margin-bottom:10px;padding-bottom:8px;border-bottom:1px dashed var(--accent-border);flex-wrap:wrap;gap:5px">
            <span class="badge-accent">${esc(w.title)}</span>
            <div class="flex-1"></div>
-           <button class="btn-ghost" style="padding:3px 8px;font-size:11px" data-act="move-widget" data-idx="${idx}" data-dir="-1">上移</button>
-           <button class="btn-ghost" style="padding:3px 8px;font-size:11px" data-act="move-widget" data-idx="${idx}" data-dir="1">下移</button>
-           <button class="btn-ghost" style="padding:3px 8px;font-size:11px" data-act="span-widget" data-idx="${idx}">${w.span >= 2 ? '整行' : '半宽'}</button>
-           <button class="btn-danger" style="padding:3px 8px;font-size:11px" data-act="toggle-widget" data-idx="${idx}">隐藏</button>
+           <button class="btn-ghost btn-sm" style="padding:2px 8px" data-act="move-widget" data-idx="${idx}" data-dir="-1" title="前移">↑</button>
+           <button class="btn-ghost btn-sm" style="padding:2px 8px" data-act="move-widget" data-idx="${idx}" data-dir="1" title="后移">↓</button>
+           <button class="btn-ghost btn-sm" data-act="span-widget" data-idx="${idx}">${w.span >= 2 ? '整行' : '半宽'}</button>
+           <button class="btn-danger btn-sm" data-act="toggle-widget" data-idx="${idx}">隐藏</button>
          </div>`
       : '';
     return `<div class="glass-card specular-card ${spanCls}" data-widget-idx="${idx}" style="padding:${S.cfg.home_compact ? 14 : 18}px">${editBar}${renderHomeWidgetBody(S, w.key)}</div>`;
@@ -221,7 +232,10 @@ export function renderHomeInner(S) {
 
   return `<div class="page-pad">
     <div class="page-header-row">
-      <div class="page-h1">${greeting(en)}${sep}${esc(user)}</div>
+      <div>
+        <div class="page-h1">${heroGreetingText}</div>
+        <div class="page-sub">${active ? `当前实例：${esc(active.id)} · ${esc(instSubtitle(active))}` : '从下方快速进入游戏或探索模组资源'}</div>
+      </div>
     </div>
     <div class="home-widget-grid ${S.cfg.home_compact ? 'compact' : ''}" id="home-widgets-grid">
       ${cards}
@@ -254,37 +268,44 @@ function renderHomeWidgetBody(S, key) {
              <button class="btn-ghost" data-act="nav" data-page="versions">选版本</button>
            </div>`
         : `<div class="row-between"><span>尚未安装实例</span><button class="btn-primary" data-act="nav" data-page="download">+ 创建实例</button></div>`;
-    case 'account':
+    case 'account': {
+      const hasAcc = (S.cfg.accounts || []).length > 0;
+      const dispName = !hasAcc ? '未登录' : (S.cfg.privacy_mode ? 'Player' : S.cfg.username);
+      const tail = (S.cfg.account_uuid || '').trim().slice(-4);
       return `<div class="col" style="gap:10px">
         <div class="row-between"><span style="font-weight:700;font-size:14px">当前账号</span><span class="badge-accent">${esc(S.activeAccountTag())}</span></div>
-        <div class="row" style="padding:10px;border-radius:12px;background:var(--surface-pill);border:1px solid var(--glass-border)">
+        <div class="inset-card row" style="padding:10px 12px;gap:10px">
           <div class="acc-avatar">${icon('user', 17)}</div>
-          <div class="flex-1"><div style="font-weight:700">${esc(S.cfg.privacy_mode ? 'Player' : S.cfg.username)}</div><div style="font-size:11.5px;color:var(--t3)">${esc(S.cfg.account_type_label)} · 尾号 ${esc((S.cfg.account_uuid || '0000').slice(-4))}</div></div>
+          <div class="flex-1 truncate"><div class="truncate" style="font-weight:700">${esc(dispName)}</div><div class="truncate" style="font-size:11.5px;color:var(--t3)">${hasAcc ? `${esc(S.cfg.account_type_label)}${tail ? ` · 尾号 ${esc(tail)}` : ''}` : '前往右侧账号栏登录'}</div></div>
         </div>
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">Java</div><div class="kpi-val">${S.javas.length} 个</div></div>
-          <div class="kpi-card"><div class="kpi-label">版本数</div><div class="kpi-val">${validCount}</div></div>
+          <div class="inset-card" style="padding:10px 12px"><div class="kpi-label">Java 运行时</div><div class="kpi-val">${S.javas.length} 个</div></div>
+          <div class="inset-card" style="padding:10px 12px"><div class="kpi-label">本地版本</div><div class="kpi-val">${validCount}</div></div>
         </div>
       </div>`;
+    }
     case 'stats':
       return `<div class="col" style="gap:10px">
         <div style="font-weight:700;font-size:14px">游玩与系统统计</div>
         <div class="kpi-grid">
-          <div class="kpi-card"><div class="kpi-label">总游玩时长</div><div class="kpi-val">${fmtPlaytime(S.cfg.total_play_seconds)}</div></div>
-          <div class="kpi-card"><div class="kpi-label">累计启动</div><div class="kpi-val">${S.cfg.total_launches || 0}</div></div>
-          <div class="kpi-card"><div class="kpi-label">当前模组</div><div class="kpi-val">${active ? active.mod_count : 0}</div></div>
-          <div class="kpi-card"><div class="kpi-label">系统内存</div><div class="kpi-val">${(S.usedRamMb / 1024).toFixed(1)}/${(S.totalRamMb / 1024).toFixed(1)} GB</div></div>
+          <div class="inset-card" style="padding:10px 12px"><div class="kpi-label">总游玩时长</div><div class="kpi-val">${fmtPlaytime(S.cfg.total_play_seconds)}</div></div>
+          <div class="inset-card" style="padding:10px 12px"><div class="kpi-label">累计启动</div><div class="kpi-val">${S.cfg.total_launches || 0}</div></div>
+          <div class="inset-card" style="padding:10px 12px"><div class="kpi-label">当前模组</div><div class="kpi-val">${active ? active.mod_count : 0}</div></div>
+          <div class="inset-card" style="padding:10px 12px"><div class="kpi-label">系统内存</div><div class="kpi-val">${(S.usedRamMb / 1024).toFixed(1)}/${(S.totalRamMb / 1024).toFixed(1)} GB</div></div>
         </div>
       </div>`;
     case 'worlds':
       return `<div class="col" style="gap:8px">
-        <div class="row-between"><span style="font-weight:700;font-size:14px">最近的世界</span><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="open-active-folder">打开文件夹</button></div>
-        ${S.worlds.length ? S.worlds.slice(0, 3).map((w) => `
-          <div class="row-between" style="padding:8px 10px;border-radius:11px;background:var(--surface-pill);border:1px solid var(--glass-border)">
-            <div class="flex-1 truncate"><div style="font-weight:600;font-size:13px">${esc(w.name)}</div><div style="font-size:11px;color:var(--t3)">${esc(w.last_played_str || '')}</div></div>
-            <button class="btn-ghost" style="padding:4px 10px;font-size:11px" data-act="open-path" data-path="${esc(w.path)}">打开</button>
-          </div>`).join('')
-          : `<div style="padding:14px;border-radius:12px;background:var(--surface-pill);font-size:12.5px;color:var(--t3)">暂无最近游玩的世界，启动游戏进入存档后自动显示。</div>`}
+        <div class="row-between"><span style="font-weight:700;font-size:14px">最近的世界</span><button class="btn-ghost btn-sm" data-act="open-active-folder">打开文件夹</button></div>
+        ${S.worlds.length ? S.worlds.slice(0, 3).map((w) => {
+          const wName = w.folder_name || w.name || '未命名存档';
+          const wSub = [w.size_mb ? `${Number(w.size_mb).toFixed(1)} MB` : '', w.modified_label || w.last_played_str || ''].filter(Boolean).join(' · ');
+          return `<div class="inset-card row-between" style="padding:8px 11px">
+            <div class="flex-1 truncate"><div class="truncate" style="font-weight:600;font-size:13px">${esc(wName)}</div><div class="truncate" style="font-size:11px;color:var(--t3)">${esc(wSub || '本地世界存档')}</div></div>
+            <button class="btn-ghost btn-sm" data-act="open-path" data-path="${esc(w.path)}">打开</button>
+          </div>`;
+        }).join('')
+          : `<div class="inset-card" style="padding:14px;font-size:12.5px;color:var(--t3)">暂无最近游玩的世界，启动游戏进入存档后自动显示。</div>`}
       </div>`;
     case 'news': {
       const items = S.news.length ? S.news.slice(0, 3) : [
@@ -293,20 +314,21 @@ function renderHomeWidgetBody(S, key) {
         { title: 'Sodium · 269.3M 下载', category: '性能优化', date: 'Modrinth', read_more_url: 'https://modrinth.com/mod/sodium' },
       ];
       return `<div class="col" style="gap:8px">
-        <div class="row-between"><span style="font-weight:700;font-size:14px">Minecraft 新闻</span><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="nav" data-page="logs">日志</button></div>
+        <div class="row-between"><span style="font-weight:700;font-size:14px">Minecraft 新闻</span><button class="btn-ghost btn-sm" data-act="nav" data-page="logs">日志</button></div>
         ${items.map((n) => `
-          <button class="news-item" data-act="open-url" data-url="${esc(n.read_more_url)}">
-            <div class="flex-1"><div style="font-weight:600;font-size:13px;color:var(--t1)">${esc(trunc(n.title, 34))}</div><div style="font-size:11px;color:var(--t3)">${esc(n.category)} · ${esc(n.date)}</div></div>
+          <button class="inset-card interactive row-between" style="width:100%;padding:9px 11px;text-align:left;cursor:pointer" data-act="open-url" data-url="${esc(n.read_more_url)}">
+            <div class="flex-1 truncate"><div class="truncate" style="font-weight:600;font-size:13px;color:var(--t1)">${esc(trunc(n.title, 36))}</div><div class="truncate" style="font-size:11px;color:var(--t3);margin-top:2px">${esc(n.category)} · ${esc(n.date)}</div></div>
+            <span style="color:var(--t3);display:flex">${icon('chevronRight', 13)}</span>
           </button>`).join('')}
       </div>`;
     }
     case 'java':
       return `<div class="col" style="gap:8px">
         <div class="row-between"><span style="font-weight:700;font-size:14px">运行环境 (Java)</span><span class="badge-accent">${S.javas.length} 个运行时</span></div>
-        <div style="font-size:12px;color:var(--t2)" class="truncate">${esc(S.cfg.java_path || (S.javas[0]?.path) || '未选择默认 Java，可在设置或版本设置中自动匹配')}</div>
+        <div style="font-size:12px;color:var(--t2)" class="truncate">${esc(maskPath(S.cfg.java_path || (S.javas[0]?.path) || '未选择默认 Java，可在设置或版本设置中自动匹配', S.cfg.privacy_mode))}</div>
         <div class="row" style="gap:6px">
-          <button class="btn-ghost" style="padding:5px 11px;font-size:11.5px" data-act="auto-match-java">自动匹配 Java</button>
-          <button class="btn-ghost" style="padding:5px 11px;font-size:11.5px" data-act="nav" data-page="version-settings">版本设置</button>
+          <button class="btn-ghost btn-sm" data-act="auto-match-java">自动匹配 Java</button>
+          <button class="btn-ghost btn-sm" data-act="nav" data-page="version-settings">版本设置</button>
         </div>
       </div>`;
     case 'server':
@@ -389,13 +411,13 @@ export function renderVersionSelectorList(S) {
         <div style="font-size:12px;color:var(--t3);margin-top:3px">${esc(instSubtitle(inst))}</div>
       </div>
       <button class="${sel ? 'btn-primary' : 'btn-ghost'}" style="padding:7px 16px" data-act="select-inst-back" data-id="${esc(inst.id)}">${sel ? '已选择' : '选择'}</button>
-      <button class="chrome-btn" data-act="open-inst-settings" data-id="${esc(inst.id)}" title="版本设置">${icon('settings', 15)}</button>
+      <button class="btn-circle" style="width:34px;height:34px" data-act="open-inst-settings" data-id="${esc(inst.id)}" title="版本设置">${icon('settings', 15)}</button>
     </div>`;
   };
 
-  return `${(f === 'all' || f === 'moddable') && moddable.length ? `<div class="col" style="gap:9px"><div style="padding:8px 14px;border-radius:12px;background:var(--surface-pill);font-weight:700;font-size:13.5px;color:var(--t1)">可装 Mod (${moddable.length})</div>${moddable.map(renderRow).join('')}</div>` : ''}
-    ${(f === 'all' || f === 'regular') && regular.length ? `<div class="col" style="gap:9px"><div style="padding:8px 14px;border-radius:12px;background:var(--surface-pill);font-weight:700;font-size:13.5px;color:var(--t1)">常规版本 (${regular.length})</div>${regular.map(renderRow).join('')}</div>` : ''}
-    ${broken.length ? `<div class="col" style="gap:9px"><div class="row"><span style="font-weight:700;font-size:13.5px;color:var(--warning)">异常 / 损坏版本</span><span class="badge-warn">${broken.length}</span></div>${broken.map((b) => `<div class="glass-card-sm row-between" style="padding:11px 14px;border-color:color-mix(in srgb,var(--warning) 45%,transparent)"><div><div style="font-weight:700">${esc(b.id)}</div><div style="font-size:11.5px;color:var(--warning)">缺少有效 JSON 清单，请重新安装</div></div><button class="btn-ghost" data-act="open-inst-folder" data-id="${esc(b.id)}">打开目录</button></div>`).join('')}</div>` : ''}
+  return `${(f === 'all' || f === 'moddable') && moddable.length ? `<div class="col" style="gap:9px" data-stagger-host><div class="settings-group-label" style="margin-bottom:2px">可装 Mod · ${moddable.length}</div>${moddable.map(renderRow).join('')}</div>` : ''}
+    ${(f === 'all' || f === 'regular') && regular.length ? `<div class="col" style="gap:9px" data-stagger-host><div class="settings-group-label" style="margin-bottom:2px">常规版本 · ${regular.length}</div>${regular.map(renderRow).join('')}</div>` : ''}
+    ${broken.length ? `<div class="col" style="gap:9px"><div class="row"><span class="settings-group-label" style="margin-bottom:0;color:var(--warning)">异常 / 损坏版本</span><span class="badge-warn">${broken.length}</span></div>${broken.map((b) => `<div class="glass-card-sm row-between" style="padding:11px 14px;border-color:color-mix(in srgb,var(--warning) 45%,transparent)"><div><div style="font-weight:700">${esc(b.id)}</div><div style="font-size:11.5px;color:var(--warning)">缺少有效 JSON 清单，请重新安装</div></div><button class="btn-ghost" data-act="open-inst-folder" data-id="${esc(b.id)}">打开目录</button></div>`).join('')}</div>` : ''}
     ${!valid.length && !broken.length ? `<div class="glass-card" style="padding:28px;text-align:center;color:var(--t3)">当前目录下没有匹配的游戏版本</div>` : ''}`;
 }
 
@@ -463,7 +485,7 @@ function renderProjectCardsBlock(S, hits) {
   const platformBadge = S.resourceSource === 'curseforge' ? 'CurseForge' : 'Modrinth';
   if (S.resourceGridView) {
     return `<div class="res-grid" data-stagger-host>${hits.map((h) => `
-      <div class="glass-card specular-card interactive col" style="padding:13px;gap:8px;cursor:pointer;min-height:146px" data-act="open-res-detail" data-id="${esc(h.project_id)}">
+      <div class="glass-card specular-card interactive col" style="padding:13px;gap:8px;cursor:pointer;min-height:146px" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">
         <div class="row" style="gap:9px">
           ${h.icon_url ? `<img class="res-icon-img" style="width:38px;height:38px;border-radius:10px" src="${esc(h.icon_url)}" loading="lazy" />` : `<div class="res-icon-img row" style="width:38px;height:38px;border-radius:10px;justify-content:center;color:var(--accent);font-weight:700">${esc((h.title || 'M')[0])}</div>`}
           <div class="flex-1 truncate">
@@ -474,12 +496,12 @@ function renderProjectCardsBlock(S, hits) {
         <div style="font-size:11.5px;color:var(--t2);line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:33px">${esc(h.description)}</div>
         <div class="row-between" style="margin-top:auto;gap:6px">
           <span style="font-size:11px;color:var(--t3);display:inline-flex;align-items:center;gap:4px">${icon('download', 11)} ${fmtDownloads(h.downloads)}</span>
-          <button class="btn-primary btn-sm" data-act="open-res-detail" data-id="${esc(h.project_id)}">+ 安装</button>
+          <button class="btn-primary btn-sm" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">+ 安装</button>
         </div>
       </div>`).join('')}</div>`;
   }
   return `<div class="col" style="gap:9px" data-stagger-host>${hits.map((h) => `
-    <div class="glass-card specular-card interactive row" style="padding:12px 14px;gap:12px;cursor:pointer" data-act="open-res-detail" data-id="${esc(h.project_id)}">
+    <div class="glass-card specular-card interactive row" style="padding:12px 14px;gap:12px;cursor:pointer" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">
       ${h.icon_url ? `<img class="res-icon-img-lg" src="${esc(h.icon_url)}" loading="lazy" />` : `<div class="res-icon-img-lg row" style="justify-content:center;color:var(--accent);font-weight:700">${esc((h.title || 'M')[0])}</div>`}
       <div class="flex-1 truncate">
         <div class="row" style="gap:7px">
@@ -494,7 +516,7 @@ function renderProjectCardsBlock(S, hits) {
         <span style="font-size:12px;font-weight:600;color:var(--t2);display:inline-flex;align-items:center;gap:4px">${icon('download', 12)} ${fmtDownloads(h.downloads)}</span>
         <span style="font-size:10.5px;color:var(--t3)">${esc(S.modrinthSourceLabel)}</span>
       </div>
-      <button class="btn-primary btn-sm" style="min-height:32px;padding:0 15px;border-radius:999px;flex-shrink:0" data-act="open-res-detail" data-id="${esc(h.project_id)}">+ 安装</button>
+      <button class="btn-primary btn-sm" style="min-height:32px;padding:0 15px;border-radius:999px;flex-shrink:0" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">+ 安装</button>
     </div>`).join('')}</div>`;
 }
 
@@ -780,10 +802,26 @@ export function renderResourceDetailTabBody(S) {
     );
     const shown = S.detailShowAllVers ? filtered : filtered.slice(0, 20);
     return `<div class="col" style="gap:10px">
-      <div class="row" style="flex-wrap:wrap">
-        <input class="glass-input pill" style="width:165px;padding:7px 12px" placeholder="筛 MC 版本 (如 1.21)" value="${esc(S.detailVerFilter)}" data-bind="detailVerFilter" />
-        <input class="glass-input pill" style="width:165px;padding:7px 12px" placeholder="筛加载器 (fabric/forge)" value="${esc(S.detailLoaderFilter)}" data-bind="detailLoaderFilter" />
-        <button class="btn-ghost" data-act="clear-detail-filters">清除筛选</button>
+      <div class="row" style="flex-wrap:wrap;gap:8px">
+        <div class="search-box sm pill" style="width:180px">
+          <span style="color:var(--t3);display:flex">${icon('search', 13)}</span>
+          <input placeholder="筛 MC 版本 (如 1.21)" value="${esc(S.detailVerFilter)}" data-bind="detailVerFilter" />
+        </div>
+        ${renderGlassDropdown({
+          id: 'detail-loader-dd',
+          bindKey: 'detailLoaderFilter',
+          value: S.detailLoaderFilter || '',
+          variant: 'pill',
+          width: '132px',
+          options: [
+            { val: '', label: '全部加载器' },
+            { val: 'fabric', label: 'Fabric' },
+            { val: 'forge', label: 'Forge' },
+            { val: 'neoforge', label: 'NeoForge' },
+            { val: 'quilt', label: 'Quilt' },
+          ],
+        })}
+        <button class="btn-ghost btn-sm" data-act="clear-detail-filters">清除筛选</button>
         <div class="flex-1"></div>
         <span style="font-size:12px;color:var(--t3)">共 ${filtered.length} 个匹配版本</span>
       </div>
@@ -791,14 +829,14 @@ export function renderResourceDetailTabBody(S) {
         ${shown.map((v) => `
           <div class="glass-card-sm specular-card row" style="padding:12px 15px;gap:10px">
             <div class="flex-1 truncate">
-              <div style="font-weight:700;font-size:13.5px">${esc(v.name || v.version_number)}</div>
+              <div class="truncate" style="font-weight:700;font-size:13.5px">${esc(v.name || v.version_number)}</div>
               <div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">
                 ${(v.loaders || []).slice(0, 3).map((l) => `<span class="badge-accent">${esc(l)}</span>`).join('')}
                 ${(v.game_versions || []).slice(0, 4).map((g) => `<span class="badge-neutral">${esc(g)}</span>`).join('')}
                 <span style="font-size:11px;color:var(--t3)">${esc((v.date_published || '').slice(0, 10))}</span>
               </div>
             </div>
-            <button class="btn-primary" style="padding:7px 15px;font-size:12px" data-act="open-install-picker" data-ver-idx="${S.detailVersions.indexOf(v)}">${icon('download', 13)} 安装</button>
+            <button class="btn-primary btn-sm" style="min-height:32px;padding:0 15px;border-radius:999px" data-act="open-install-picker" data-ver-idx="${S.detailVersions.indexOf(v)}">${icon('download', 13)} 安装</button>
           </div>`).join('')}
       </div>
       ${filtered.length > 20 && !S.detailShowAllVers ? `<button class="btn-ghost" style="align-self:center" data-act="show-all-detail-vers">展开全部 ${filtered.length} 个版本</button>` : ''}
@@ -831,20 +869,20 @@ export function renderResourceDetail(S) {
       <div class="page-h1" style="font-size:21px">资源详情</div>
     </div>
 
-    <div class="glass-card specular-card row" style="padding:20px 22px;gap:18px">
-      ${proj.icon_url ? `<img src="${esc(proj.icon_url)}" style="width:82px;height:82px;border-radius:18px;object-fit:cover;border:1px solid var(--glass-border)" />` : `<div class="hero-inst-icon" style="width:82px;height:82px">${icon('cube', 34)}</div>`}
-      <div class="flex-1">
-        <div style="font-size:24px;font-weight:700">${esc(proj.title)}</div>
-        <div class="row" style="margin-top:4px;gap:8px">
-          <span style="font-size:13px;color:var(--accent);font-weight:600">by ${esc(proj.author || 'Modrinth')}</span>
-          <span class="badge-accent">${esc(S.resourceSource === 'curseforge' ? 'CurseForge' : 'Modrinth')}</span>
+    <div class="glass-card specular-card row" style="padding:20px 22px;gap:18px;flex-wrap:wrap">
+      ${proj.icon_url ? `<img src="${esc(proj.icon_url)}" style="width:76px;height:76px;border-radius:16px;object-fit:cover;border:1px solid var(--glass-border);flex-shrink:0" />` : `<div class="hero-inst-icon" style="width:76px;height:76px">${icon('cube', 32)}</div>`}
+      <div class="flex-1" style="min-width:220px">
+        <div style="font-size:22px;font-weight:700;line-height:1.25">${esc(proj.title)}</div>
+        <div class="row" style="margin-top:5px;gap:8px;flex-wrap:wrap">
+          <span style="font-size:13px;color:var(--accent);font-weight:600">by ${esc(S.detailAuthor || proj.author || (String(proj.project_id || '').startsWith('cf:') ? 'CurseForge' : 'Modrinth'))}</span>
+          <span class="badge-accent">${esc(String(proj.project_id || '').startsWith('cf:') ? 'CurseForge' : 'Modrinth')}</span>
         </div>
-        <div style="font-size:13px;color:var(--t2);margin-top:8px;line-height:1.5">${esc(proj.description)}</div>
+        <div style="font-size:13px;color:var(--t2);margin-top:7px;line-height:1.5">${esc(proj.description)}</div>
       </div>
-      <div class="col" style="align-items:flex-end;gap:10px">
+      <div class="col" style="align-items:flex-end;gap:10px;flex-shrink:0">
         <div class="row">
-          <div class="kpi-card" style="min-width:96px;text-align:center"><div class="kpi-val" style="font-size:16px">${fmtDownloads(proj.downloads)}</div><div class="kpi-label" style="margin:0">下载量</div></div>
-          <div class="kpi-card" style="min-width:96px;text-align:center"><div class="kpi-val" style="font-size:16px">${fmtDownloads(proj.followers)}</div><div class="kpi-label" style="margin:0">关注者</div></div>
+          <div class="inset-card" style="min-width:92px;padding:8px 12px;text-align:center"><div class="kpi-val" style="font-size:16px">${fmtDownloads(proj.downloads)}</div><div class="kpi-label" style="margin:0">下载量</div></div>
+          <div class="inset-card" style="min-width:92px;padding:8px 12px;text-align:center"><div class="kpi-val" style="font-size:16px">${fmtDownloads(proj.followers)}</div><div class="kpi-label" style="margin:0">关注者</div></div>
         </div>
         <div class="row">
           <button class="btn-ghost" data-act="detail-translate">${icon('translate', 14)} ${S.detailTranslating ? '翻译中...' : S.detailTranslated ? '看原文' : '翻译'}</button>
@@ -872,7 +910,7 @@ export function renderResourceDetailDrawer(S) {
     ['查看源代码', proj.source_url, 'code'],
     ['前往 Wiki', proj.wiki_url, 'book'],
     ['加入 Discord 服务器', proj.discord_url, 'globe'],
-    ['项目主页', `https://modrinth.com/${proj.project_type || 'mod'}/${proj.slug || proj.project_id}`, 'external'],
+    ['项目主页', proj.project_url || `https://modrinth.com/project/${proj.slug || proj.project_id}`, 'external'],
   ].filter(([, u]) => u);
   return `
     <div style="font-size:14px;font-weight:700">兼容性</div>
@@ -922,22 +960,25 @@ export function renderDownloadList(S) {
 
   return list.length
     ? list.map((inst) => `
-        <div class="glass-card specular-card interactive row" style="padding:14px 18px;gap:13px">
+        <div class="glass-card specular-card interactive row" style="padding:14px 18px;gap:14px">
           <div class="hero-inst-icon" style="width:46px;height:46px;border-radius:14px">${icon(inst.loader && inst.loader !== 'Vanilla' ? 'cpu' : 'cube', 21)}</div>
           <div class="flex-1 truncate">
-            <div style="font-size:15.5px;font-weight:700">${esc(inst.id)}</div>
-            <div class="row" style="margin-top:4px;gap:6px">
-              <span class="badge-accent">${esc(inst.loader)}</span>
+            <div class="truncate" style="font-size:15.5px;font-weight:700" title="${esc(inst.id)}">${esc(inst.id)}</div>
+            <div class="row" style="margin-top:4px;gap:6px;flex-wrap:wrap">
+              <span class="badge-accent">${esc(inst.loader)}${inst.loader_version ? ' ' + esc(inst.loader_version) : ''}</span>
               <span class="badge-neutral">${esc(inst.mc_version)}</span>
               <span class="badge-neutral">${inst.mod_count} Mod</span>
+              <span class="badge-neutral">Java ${inst.required_java}+</span>
             </div>
           </div>
-          <button class="btn-tool" style="min-height:31px;padding:0 11px;font-size:12px" data-act="open-clone" data-id="${esc(inst.id)}">克隆</button>
-          <button class="btn-tool" style="min-height:31px;padding:0 11px;font-size:12px" data-act="create-shortcut" data-id="${esc(inst.id)}">快捷方式</button>
-          <button class="btn-tool" style="min-height:31px;padding:0 11px;font-size:12px" data-act="open-loader-sel" data-id="${esc(inst.id)}">加载器</button>
-          <button class="btn-tool" style="min-height:31px;padding:0 11px;font-size:12px" data-act="open-inst-settings" data-id="${esc(inst.id)}">设置</button>
-          <button class="btn-danger" style="min-height:31px;padding:0 11px;font-size:12px;border-radius:10px" data-act="open-delete" data-id="${esc(inst.id)}">删除</button>
-          <button class="btn-primary" style="min-height:34px;padding:0 17px;font-size:12.5px" data-act="launch-id" data-id="${esc(inst.id)}">${icon('play', 13)} 开始游戏</button>
+          <div class="inst-actions">
+            <button class="btn-icon-sq" data-act="open-loader-sel" data-id="${esc(inst.id)}" title="更换 / 安装加载器">${icon('cpu', 15)}</button>
+            <button class="btn-icon-sq" data-act="open-clone" data-id="${esc(inst.id)}" title="克隆实例">${icon('copy', 14)}</button>
+            <button class="btn-icon-sq" data-act="create-shortcut" data-id="${esc(inst.id)}" title="创建桌面快捷方式">${icon('window', 14)}</button>
+            <button class="btn-icon-sq danger" data-act="open-delete" data-id="${esc(inst.id)}" title="删除实例">${icon('trash', 14)}</button>
+            <button class="btn-ghost" style="min-height:34px;padding:0 14px;font-size:12.5px" data-act="open-inst-settings" data-id="${esc(inst.id)}">${icon('settings', 13)} 设置</button>
+            <button class="btn-primary" style="min-height:34px;padding:0 17px;font-size:12.5px" data-act="launch-id" data-id="${esc(inst.id)}">${icon('play', 13)} 开始游戏</button>
+          </div>
         </div>`).join('')
     : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">暂无匹配实例，点击右上角「+ 创建实例」安装原版或模组加载器</div>`;
 }
@@ -1004,10 +1045,10 @@ export function renderLoaderSelection(S) {
       <span id="loader-selected-badge" class="badge-accent">${S.wizardLoaderKind === 'vanilla' ? '纯原版 Vanilla（未附加加载器）' : `${S.wizardLoaderKind.toUpperCase()} ${esc(S.wizardLoaderSelected || '')}`}</span>
     </div>
 
-    <div class="col flex-1" style="gap:10px;overflow-y:auto" data-stagger-host>
+    <div class="col flex-1" style="gap:10px" data-stagger-host>
       ${loaders.map(([k, name, tag, desc, ic, isRec]) => {
         const active = S.wizardLoaderKind === k;
-        return `<div class="glass-card specular-card" data-loader-card="${k}" style="padding:16px 18px;${active ? 'border-color:var(--accent)' : ''}">
+        return `<div class="glass-card specular-card" data-loader-card="${k}" style="padding:16px 18px;${active ? 'border-color:var(--accent);background:linear-gradient(180deg, rgba(var(--accent-rgb), 0.08), rgba(var(--accent-rgb), 0.02))' : ''}">
           <div class="row" style="cursor:pointer;gap:12px" data-act="wiz-loader-kind" data-val="${k}">
             <div class="news-icon" style="width:42px;height:42px;border-radius:12px;${isRec ? '' : 'background:var(--surface-pill);border-color:var(--glass-border);color:var(--t2)'}">${icon(ic, 19)}</div>
             <div class="flex-1">
@@ -1040,30 +1081,34 @@ export function renderLoaderSelection(S) {
 export function renderDownloadManager(S) {
   const active = S.downloadTasks.filter((t) => !t.done);
   const failed = S.downloadTasks.filter((t) => t.failed);
-  const avgPct = active.length ? ((active.reduce((a, b) => a + (b.progress || 0), 0) / active.length) * 100).toFixed(2) : '0.00';
+  const avgPct = active.length ? ((active.reduce((a, b) => a + (b.progress || 0), 0) / active.length) * 100).toFixed(1) : '0.0';
 
-  return `<div style="display:grid;grid-template-columns:236px 1fr;height:100%;overflow:hidden">
-    <div style="padding:22px 18px;border-right:1px solid var(--divider);display:flex;flex-direction:column;gap:12px">
-      <div style="font-size:20px;font-weight:700">下载概览</div>
-      <div class="glass-card-sm specular-card" style="padding:14px"><div class="kpi-label">总进度</div><div class="kpi-val mono" style="font-size:22px">${avgPct} %</div></div>
-      <div class="glass-card-sm specular-card" style="padding:14px"><div class="kpi-label">实时速度</div><div class="kpi-val mono" style="font-size:20px;color:var(--accent)">${active.length ? '并行拉取中' : '0 KB/s'}</div></div>
-      <div class="glass-card-sm specular-card" style="padding:14px"><div class="kpi-label">剩余文件</div><div class="kpi-val mono" style="font-size:22px">${active.length}</div></div>
-      <button class="glass-card-sm specular-card interactive row" style="padding:13px;gap:10px;text-align:left;cursor:pointer;margin-top:4px" data-act="open-active-folder">
+  return `<div style="display:grid;grid-template-columns:236px 1fr;gap:16px;padding:18px 22px;height:100%;overflow:hidden">
+    <aside class="glass-card col" style="padding:18px 16px;gap:11px;height:100%;overflow-y:auto">
+      <div style="font-size:17px;font-weight:700;padding-left:2px">下载概览</div>
+      <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">当前进度</div><div class="kpi-val mono" style="font-size:21px">${avgPct} %</div></div>
+      <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">传输状态</div><div class="kpi-val" style="font-size:16px;color:var(--accent)">${active.length ? '多路并行拉取中' : '空闲就绪'}</div></div>
+      <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">进行中 / 失败</div><div class="kpi-val mono" style="font-size:20px">${active.length} <span style="font-size:13px;color:var(--t3)">/ ${failed.length}</span></div></div>
+      <div class="flex-1"></div>
+      <button class="inset-card interactive row" style="padding:12px;gap:10px;text-align:left;cursor:pointer;width:100%" data-act="open-active-folder">
         <div class="news-icon">${icon('folder', 16)}</div>
-        <div><div style="font-weight:700;font-size:13px">打开目录</div><div style="font-size:11px;color:var(--t3)">浏览已下载的文件</div></div>
+        <div class="truncate"><div style="font-weight:700;font-size:13px;color:var(--t1)">打开目录</div><div style="font-size:11px;color:var(--t3)">浏览已下载的文件</div></div>
       </button>
-    </div>
+    </aside>
 
-    <div class="col" style="padding:22px 24px;height:100%;overflow-y:auto;gap:14px">
+    <div class="col" style="height:100%;overflow-y:auto;gap:14px;padding:4px 4px 12px 0">
       <div class="row-between">
         <div class="row" style="gap:10px">
           <button class="btn-circle" style="width:34px;height:34px" data-act="nav-back">${icon('arrowLeft', 14)}</button>
-          <div style="font-size:20px;font-weight:700">下载队列</div>
+          <div>
+            <div style="font-size:20px;font-weight:700">下载队列</div>
+            <div style="font-size:11.5px;color:var(--t3)">实时追踪游戏核心、加载器与资源站下载任务</div>
+          </div>
         </div>
         <div class="row" style="gap:8px">
-          <button class="btn-circle warn" style="width:34px;height:34px" data-act="retry-failed-dls" title="重试失败任务 (${failed.length})">${icon('rotateCcw', 14)}</button>
+          <button class="btn-circle warn" style="width:34px;height:34px" data-act="retry-failed-dls" title="重试失败任务 (${failed.length})" ${failed.length ? '' : 'disabled'}>${icon('rotateCcw', 14)}</button>
           <button class="btn-circle" style="width:34px;height:34px" data-act="clear-done-dls" title="清除已完成">${icon('trash', 14)}</button>
-          <button class="btn-circle danger" style="width:34px;height:34px" data-act="clear-all-dls" title="取消并清空全部">${icon('close', 14)}</button>
+          <button class="btn-circle danger" style="width:34px;height:34px" data-act="clear-all-dls" title="清空全部">${icon('close', 14)}</button>
         </div>
       </div>
 
@@ -1071,11 +1116,11 @@ export function renderDownloadManager(S) {
         ? `<div class="col" style="gap:10px" data-stagger-host>${S.downloadTasks.map((t) => `
           <div class="glass-card specular-card col" style="padding:15px 18px;gap:8px">
             <div class="row-between">
-              <div><div style="font-weight:700;font-size:14px">${esc(t.title)}</div><div style="font-size:11.5px;color:var(--t3)">${esc(t.subtitle)}</div></div>
+              <div class="flex-1 truncate"><div class="truncate" style="font-weight:700;font-size:14px">${esc(t.title)}</div><div class="truncate" style="font-size:11.5px;color:var(--t3)">${esc(t.subtitle)}</div></div>
               <span class="${t.failed ? 'badge-warn' : t.done ? 'badge-accent' : 'badge-neutral'}">${esc(t.statusLabel)}</span>
             </div>
-            <div class="splash-track" style="width:100%"><div class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%"></div></div>
-            <div style="font-size:11.5px;color:var(--t3)">${esc(t.detail)}</div>
+            <div class="splash-track" style="width:100%"><div class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%;${t.failed ? 'background:var(--danger)' : ''}"></div></div>
+            <div class="truncate" style="font-size:11.5px;color:${t.failed ? 'var(--danger)' : 'var(--t3)'}" title="${esc(t.detail)}">${esc(t.detail)}</div>
           </div>`).join('')}</div>`
         : `<div class="glass-card specular-card col" style="margin:auto;padding:34px 42px;align-items:center;text-align:center;max-width:440px;gap:12px">
              <div class="hero-inst-icon" style="width:58px;height:58px">${icon('download', 26)}</div>

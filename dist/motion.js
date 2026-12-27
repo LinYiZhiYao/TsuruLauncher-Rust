@@ -128,12 +128,14 @@ export function rememberSegPositions(root = document) {
     if (!key || !thumb) return;
     const ctrlRect = ctrl.getBoundingClientRect();
     const tRect = thumb.getBoundingClientRect();
+    const sx = ctrl.offsetWidth > 0 ? (ctrlRect.width / ctrl.offsetWidth) || 1 : 1;
+    const sy = ctrl.offsetHeight > 0 ? (ctrlRect.height / ctrl.offsetHeight) || 1 : 1;
     if (tRect.width > 1 && tRect.height > 1) {
       segRectMemory.set(key, {
-        left: tRect.left - ctrlRect.left,
-        top: tRect.top - ctrlRect.top,
-        width: tRect.width,
-        height: tRect.height,
+        left: (tRect.left - ctrlRect.left) / sx,
+        top: (tRect.top - ctrlRect.top) / sy,
+        width: tRect.width / sx,
+        height: tRect.height / sy,
       });
     }
   });
@@ -158,10 +160,12 @@ export function syncSegmentedThumbs(animate = true, root = document) {
 
     const ctrlRect = ctrl.getBoundingClientRect();
     const actRect = active.getBoundingClientRect();
-    const newL = actRect.left - ctrlRect.left;
-    const newT = actRect.top - ctrlRect.top;
-    const newW = actRect.width;
-    const newH = actRect.height;
+    const scaleX = ctrl.offsetWidth > 0 ? (ctrlRect.width / ctrl.offsetWidth) || 1 : 1;
+    const scaleY = ctrl.offsetHeight > 0 ? (ctrlRect.height / ctrl.offsetHeight) || 1 : 1;
+    const newL = (actRect.left - ctrlRect.left) / scaleX;
+    const newT = (actRect.top - ctrlRect.top) / scaleY;
+    const newW = actRect.width / scaleX;
+    const newH = actRect.height / scaleY;
     if (newW < 1 || newH < 1) return;
 
     // Live position (prefer currently visible thumb on same DOM element, else memory map)
@@ -170,10 +174,10 @@ export function syncSegmentedThumbs(animate = true, root = document) {
       const curR = thumb.getBoundingClientRect();
       if (curR.width > 1 && curR.height > 1) {
         prev = {
-          left: curR.left - ctrlRect.left,
-          top: curR.top - ctrlRect.top,
-          width: curR.width,
-          height: curR.height,
+          left: (curR.left - ctrlRect.left) / scaleX,
+          top: (curR.top - ctrlRect.top) / scaleY,
+          width: curR.width / scaleX,
+          height: curR.height / scaleY,
         };
       }
     } else if (key && segRectMemory.has(key)) {
@@ -288,7 +292,8 @@ export function playContentCrossfade(container, newHtml, opts = {}) {
     const cs = getComputedStyle(container);
     if (cs.position === 'static') container.style.position = 'relative';
     ghost = prevChild.cloneNode(true);
-    // Strip iframes/ids from ghost so we never duplicate WebGL contexts or element IDs
+    // Strip iframes/ids from ghost (including root) so we never duplicate WebGL contexts or element IDs
+    ghost.removeAttribute('id');
     ghost.querySelectorAll('iframe, [id]').forEach((n) => {
       if (n.tagName === 'IFRAME') n.remove();
       else n.removeAttribute('id');
@@ -538,6 +543,20 @@ function findScrollContainer(target, deltaY) {
 }
 
 export function initLiquidSmoothScroll() {
+  // Cancel active wheel inertia immediately when user drags a scrollbar or clicks inside a scroll container
+  window.addEventListener('pointerdown', (ev) => {
+    let cur = ev.target;
+    let depth = 0;
+    while (cur && cur !== document.body && depth++ < 32) {
+      const st = scrollStates.get(cur);
+      if (st && st.running) {
+        st.running = false;
+        st.target = cur.scrollTop;
+      }
+      cur = cur.parentElement;
+    }
+  }, { passive: true });
+
   window.addEventListener('wheel', (ev) => {
     if (ev.ctrlKey || ev.shiftKey || ev.defaultPrevented) return;
     // Trackpad high-frequency small deltas (<= 45px) already have native OS inertia; intercept notched mouse wheels

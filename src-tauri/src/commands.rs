@@ -41,6 +41,7 @@ pub struct CliBootstrap {
     pub open_palette: bool,
     pub open_wizard: bool,
     pub privacy: bool,
+    pub launch_version: Option<String>,
     pub screenshot_path: Option<String>,
     pub screenshot_delay_ms: u64,
 }
@@ -224,15 +225,8 @@ fn resolve_game_dir(cfg: &LauncherConfig, instance_id: &str) -> PathBuf {
 }
 
 pub fn open_shell_target(target: impl AsRef<std::ffi::OsStr>) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("cmd")
-            .args(["/C", "start", ""])
-            .arg(target.as_ref())
-            .creation_flags(0x0800_0000)
-            .spawn();
-    }
+    let s = target.as_ref().to_string_lossy();
+    win_dialog::shell_open(&s);
 }
 
 // ── 1. BOOTSTRAP, CONFIG & ENVIRONMENT ───────────────────────────────────────
@@ -334,6 +328,46 @@ pub async fn scan_local_env(state: State<'_, AppState>) -> Result<LocalEnvPayloa
 #[tauri::command]
 pub fn save_config(cfg: LauncherConfig, state: State<'_, AppState>) -> LauncherConfig {
     let mut c = cfg;
+    {
+        let prev = state.cfg.lock().unwrap();
+        // Preserve backend-authoritative playtime stats and fresh OAuth tokens against stale frontend snapshots
+        c.total_launches = c.total_launches.max(prev.total_launches);
+        c.total_play_seconds = c.total_play_seconds.max(prev.total_play_seconds);
+        c.last_launch_unix = c.last_launch_unix.max(prev.last_launch_unix);
+        for (k, v) in &prev.instance_last_played {
+            let entry = c.instance_last_played.entry(k.clone()).or_insert(0);
+            if *v > *entry {
+                *entry = *v;
+            }
+        }
+        for acc in &mut c.accounts {
+            if let Some(old) = prev.accounts.iter().find(|o| {
+                o.key().eq_ignore_ascii_case(&acc.key())
+                    || (o.username.eq_ignore_ascii_case(&acc.username)
+                        && o.kind == acc.kind
+                        && o.yggdrasil_server.eq_ignore_ascii_case(&acc.yggdrasil_server))
+            }) {
+                if acc.access_token.is_empty() && !old.access_token.is_empty() {
+                    acc.access_token = old.access_token.clone();
+                }
+                if acc.refresh_token.is_empty() && !old.refresh_token.is_empty() {
+                    acc.refresh_token = old.refresh_token.clone();
+                }
+                if acc.client_token.is_empty() && !old.client_token.is_empty() {
+                    acc.client_token = old.client_token.clone();
+                }
+                if old.expiry_unix > acc.expiry_unix {
+                    acc.expiry_unix = old.expiry_unix;
+                    if !old.access_token.is_empty() {
+                        acc.access_token = old.access_token.clone();
+                    }
+                    if !old.refresh_token.is_empty() {
+                        acc.refresh_token = old.refresh_token.clone();
+                    }
+                }
+            }
+        }
+    }
     c.sync_active_account_fields();
     state.save_if_allowed(&c);
     *state.cfg.lock().unwrap() = c.clone();
@@ -462,21 +496,10 @@ pub fn create_offline_account(username: String, state: State<'_, AppState>) -> R
     Ok(g.clone())
 }
 
-fn account_matches_key(a: &crate::core::auth::Account, raw_key: &str) -> bool {
-    let stripped = raw_key
-        .strip_prefix("ms:")
-        .or_else(|| raw_key.strip_prefix("ygg:"))
-        .or_else(|| raw_key.strip_prefix("off:"))
-        .unwrap_or(raw_key);
-    a.key().eq_ignore_ascii_case(raw_key)
-        || a.key().eq_ignore_ascii_case(stripped)
-        || (!a.uuid.is_empty() && a.uuid.eq_ignore_ascii_case(stripped))
-}
-
 #[tauri::command]
 pub fn switch_account(key: String, state: State<'_, AppState>) -> LauncherConfig {
     let mut g = state.cfg.lock().unwrap();
-    if let Some(found) = g.accounts.iter().find(|a| account_matches_key(a, &key)) {
+    if let Some(found) = g.accounts.iter().find(|a| config::account_matches_key(a, &key)) {
         g.current_account_key = found.key();
         g.sync_active_account_fields();
         state.save_if_allowed(&g);
@@ -487,8 +510,8 @@ pub fn switch_account(key: String, state: State<'_, AppState>) -> LauncherConfig
 #[tauri::command]
 pub fn delete_account(key: String, state: State<'_, AppState>) -> LauncherConfig {
     let mut g = state.cfg.lock().unwrap();
-    g.accounts.retain(|a| !account_matches_key(a, &key));
-    if !g.accounts.iter().any(|a| a.key().eq_ignore_ascii_case(&g.current_account_key)) {
+    g.accounts.retain(|a| !config::account_matches_key(a, &key));
+    if !g.accounts.iter().any(|a| config::account_matches_key(a, &g.current_account_key)) {
         g.current_account_key.clear();
     }
     g.sync_active_account_fields();
@@ -521,7 +544,26 @@ pub async fn import_accounts_dialog(state: State<'_, AppState>) -> Result<(Launc
     let list = parity_services::import_accounts_backup(&path)?;
     let n = list.len();
     let mut g = state.cfg.lock().unwrap();
-    for acc in list {
+    for mut acc in list {
+        if let Some(existing) = g.accounts.iter().find(|a| {
+            a.key().eq_ignore_ascii_case(&acc.key())
+                || (a.username.eq_ignore_ascii_case(&acc.username)
+                    && a.kind == acc.kind
+                    && a.yggdrasil_server.eq_ignore_ascii_case(&acc.yggdrasil_server))
+        }) {
+            if acc.access_token.is_empty() {
+                acc.access_token = existing.access_token.clone();
+            }
+            if acc.refresh_token.is_empty() {
+                acc.refresh_token = existing.refresh_token.clone();
+            }
+            if acc.client_token.is_empty() {
+                acc.client_token = existing.client_token.clone();
+            }
+            if acc.expiry_unix == 0 {
+                acc.expiry_unix = existing.expiry_unix;
+            }
+        }
         g.upsert_account(acc);
     }
     state.save_if_allowed(&g);
@@ -538,6 +580,9 @@ pub async fn launch_instance(
     state: State<'_, AppState>,
 ) -> Result<(u32, String), String> {
     let cfg = state.cfg.lock().unwrap().clone();
+    if cfg.accounts.is_empty() {
+        return Err("请先在右侧账号栏添加并登录账号".into());
+    }
     let mc_dir = PathBuf::from(&cfg.game_path);
     let instances = minecraft::scan_local_instances(&mc_dir);
     let inst = instances
@@ -560,6 +605,11 @@ pub async fn launch_instance(
             inst.required_java
         ));
     };
+    let java_major = javas
+        .iter()
+        .find(|j| j.path == chosen_java)
+        .map(|j| j.major)
+        .unwrap_or(0);
 
     let mut sys = System::new();
     sys.refresh_memory();
@@ -576,7 +626,9 @@ pub async fn launch_instance(
         minecraft_dir: mc_dir,
         version_id: inst.id.clone(),
         java_path: chosen_java,
+        java_major,
         account: cfg.active_account(),
+        min_ram_mb: cfg.min_ram_mb,
         max_ram_mb: max_ram,
         version_isolation: cfg.version_isolation,
         use_generational_zgc: cfg.use_generational_zgc,
@@ -607,7 +659,7 @@ pub async fn launch_instance(
     let preview = outcome.command_preview.clone();
     let buf = outcome.log_buffer.clone();
 
-    {
+    let updated_cfg = {
         let mut g = state.cfg.lock().unwrap();
         g.selected_version = inst.id.clone();
         g.total_launches += 1;
@@ -618,13 +670,17 @@ pub async fn launch_instance(
             g.upsert_account(refreshed);
         }
         state.save_if_allowed(&g);
-    }
+        g.clone()
+    };
+    let _ = app.emit("config-updated", &updated_cfg);
     *state.live_pid.lock().unwrap() = Some(pid);
     *state.live_process.lock().unwrap() = Some(buf.clone());
+    let init_lines = outcome.initial_logs.clone();
     {
         let mut logs = state.launch_logs.lock().unwrap();
         logs.extend(outcome.initial_logs);
     }
+    let _ = app.emit("launch-log", LaunchEventPayload { pid, lines: init_lines });
 
     if cfg.launcher_visibility == "hide" {
         if let Some(w) = app.get_webview_window("main") {
@@ -639,23 +695,28 @@ pub async fn launch_instance(
     // Background log stream & exit monitor pushing live events to WebView2!
     let app_handle = app.clone();
     tokio::spawn(async move {
-        let mut last_len = 0usize;
+        let mut last_total = 0usize;
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(450)).await;
             let (new_lines, exited, exit_code, elapsed_secs, tail) = {
                 let g = buf.lock().unwrap();
-                let nl = if g.lines.len() > last_len {
-                    g.lines[last_len..].to_vec()
-                } else {
-                    Vec::new()
-                };
-                last_len = g.lines.len();
+                let (nl, next_total) = g.lines_since(last_total);
+                last_total = next_total;
                 let tail = if g.exited {
-                    g.lines.iter().rev().take(28).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")
+                    g.lines
+                        .iter()
+                        .rev()
+                        .take(28)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 } else {
                     String::new()
                 };
-                (nl, g.exited, g.exit_code.unwrap_or(0), g.elapsed_secs, tail)
+                (nl, g.exited, g.exit_code.unwrap_or(-1), g.elapsed_secs, tail)
             };
             if !new_lines.is_empty() {
                 if let Some(st) = app_handle.try_state::<AppState>() {
@@ -672,9 +733,13 @@ pub async fn launch_instance(
                 if let Some(st) = app_handle.try_state::<AppState>() {
                     *st.live_pid.lock().unwrap() = None;
                     *st.live_process.lock().unwrap() = None;
-                    let mut cfg = st.cfg.lock().unwrap();
-                    cfg.total_play_seconds += elapsed_secs;
-                    st.save_if_allowed(&cfg);
+                    let cfg_snap = {
+                        let mut cfg = st.cfg.lock().unwrap();
+                        cfg.total_play_seconds += elapsed_secs;
+                        st.save_if_allowed(&cfg);
+                        cfg.clone()
+                    };
+                    let _ = app_handle.emit("config-updated", &cfg_snap);
                 }
                 let _ = app_handle.emit("launch-exit", LaunchExitPayload { exit_code, elapsed_secs, tail });
                 break;
@@ -712,11 +777,12 @@ pub async fn upload_logs_mclogs(lines: Vec<String>) -> Result<String, String> {
 
 #[tauri::command]
 pub async fn upload_file_mclogs(path: String) -> Result<String, String> {
-    let lines: Vec<String> = std::fs::read_to_string(&path)
-        .map_err(|e| e.to_string())?
-        .lines()
-        .map(|l| l.to_string())
-        .collect();
+    if path.to_ascii_lowercase().ends_with(".gz") {
+        return Err("暂不支持直接上传 .log.gz 压缩日志，请选择 latest.log 或先解压".into());
+    }
+    let bytes = std::fs::read(&path).map_err(|e| format!("读取日志文件失败: {}", e))?;
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<String> = text.lines().map(|l| l.to_string()).collect();
     parity_services::upload_log_to_mclogs(&lines).await
 }
 
@@ -777,11 +843,12 @@ pub async fn search_resources(
 
 #[tauri::command]
 pub async fn get_resource_detail(project_id: String, state: State<'_, AppState>) -> Result<DetailPayload, String> {
-    let (prefer_mcim, custom_api) = {
+    let (prefer_mcim, custom_api, cf_key) = {
         let g = state.cfg.lock().unwrap();
-        (g.prefer_mcim_mirror, g.modrinth_api_url.clone())
+        (g.prefer_mcim_mirror, g.modrinth_api_url.clone(), g.curseforge_api_key.clone())
     };
-    let (project, versions) = modrinth::fetch_project_detail_and_versions(&project_id, prefer_mcim, &custom_api).await?;
+    let (project, versions) =
+        modrinth::fetch_project_detail_and_versions(&project_id, prefer_mcim, &custom_api, &cf_key).await?;
     Ok(DetailPayload { project, versions })
 }
 
@@ -813,6 +880,28 @@ pub async fn install_resource_file(
         "shader" => ProjectKind::Shader,
         _ => ProjectKind::Mod,
     };
+    // If installing a Modpack into the launcher, download `.mrpack` and import as a complete instance!
+    if pk == ProjectKind::Modpack && to_instance {
+        let tmp_dir = config::tsuru_local_cache_dir().join("mrpacks");
+        let mrpack_path =
+            modrinth::install_specific_file(&file_url, &filename, ProjectKind::Modpack, &tmp_dir, prefer_mcim).await?;
+        let mc_dir = PathBuf::from(&cfg.game_path);
+        let javas = java::detect_java_runtimes(&mc_dir);
+        let java_opt = if !cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file() {
+            Some(PathBuf::from(&cfg.java_path))
+        } else {
+            java::pick_best_java(&javas, 21)
+        };
+        let (pack_name, count) =
+            mods::import_mrpack(&mrpack_path, &mc_dir, prefer_mcim, java_opt.as_deref()).await?;
+        {
+            let mut g = state.cfg.lock().unwrap();
+            g.selected_version = pack_name.clone();
+            state.save_if_allowed(&g);
+        }
+        return Ok(format!("整合包实例 {} 已安装（含 {} 个模组/配置）", pack_name, count));
+    }
+
     let target_dir = if to_instance {
         resolve_game_dir(&cfg, &instance_id)
     } else {
@@ -820,11 +909,24 @@ pub async fn install_resource_file(
     };
     let path = modrinth::install_specific_file(&file_url, &filename, pk, &target_dir, prefer_mcim).await?;
     let mut deps_ok = 0usize;
-    if to_instance && download_deps {
+    if to_instance && download_deps && !required_dep_ids.is_empty() {
+        let (inst_mc_ver, inst_loader) = minecraft::scan_local_instances(&PathBuf::from(&cfg.game_path))
+            .into_iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .map(|i| (i.mc_version, i.loader.to_ascii_lowercase()))
+            .unwrap_or_default();
         for dep_id in required_dep_ids.iter().take(6) {
-            if modrinth::install_latest_file(dep_id, ProjectKind::Mod, &target_dir, prefer_mcim, &custom_api)
-                .await
-                .is_ok()
+            if modrinth::install_latest_file(
+                dep_id,
+                ProjectKind::Mod,
+                &target_dir,
+                prefer_mcim,
+                &custom_api,
+                &inst_mc_ver,
+                &inst_loader,
+            )
+            .await
+            .is_ok()
             {
                 deps_ok += 1;
             }
@@ -850,11 +952,17 @@ pub async fn import_mrpack_cmd(path: Option<String>, state: State<'_, AppState>)
     let Some(mrpack_path) = picked else {
         return Err("已取消导入".into());
     };
-    let (mc_dir, prefer_mcim) = {
+    let (mc_dir, prefer_mcim, java_cfg) = {
         let g = state.cfg.lock().unwrap();
-        (PathBuf::from(&g.game_path), g.prefer_mcim_mirror)
+        (PathBuf::from(&g.game_path), g.prefer_mcim_mirror, g.java_path.clone())
     };
-    let (pack_name, count) = mods::import_mrpack(&mrpack_path, &mc_dir, prefer_mcim).await?;
+    let java_opt = if !java_cfg.trim().is_empty() && Path::new(&java_cfg).is_file() {
+        Some(PathBuf::from(java_cfg))
+    } else {
+        let javas = java::detect_java_runtimes(&mc_dir);
+        java::pick_best_java(&javas, 21)
+    };
+    let (pack_name, count) = mods::import_mrpack(&mrpack_path, &mc_dir, prefer_mcim, java_opt.as_deref()).await?;
     {
         let mut g = state.cfg.lock().unwrap();
         g.selected_version = pack_name.clone();
@@ -888,12 +996,20 @@ pub async fn fetch_loader_versions(
     }
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct InstallProgressPayload {
+    pub id: String,
+    pub stage: String,
+    pub progress: u8,
+}
+
 #[tauri::command]
 pub async fn install_instance_cmd(
     mv: ManifestVersion,
     kind: String,
     loader_version: String,
     custom_name: String,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let (mc_dir, use_bmcl, java_cfg) = {
@@ -908,27 +1024,46 @@ pub async fn install_instance_cmd(
         "optifine" => LoaderKind::OptiFine,
         _ => LoaderKind::Vanilla,
     };
+    let req_java = minecraft::infer_java_from_mc(&mv.id);
     let java_path = if !java_cfg.trim().is_empty() && Path::new(&java_cfg).is_file() {
         PathBuf::from(java_cfg)
     } else {
         let javas = java::detect_java_runtimes(&mc_dir);
-        java::pick_best_java(&javas, 17).unwrap_or_default()
+        java::pick_best_java(&javas, req_java).unwrap_or_default()
     };
+
+    let _ = app.emit(
+        "install-progress",
+        InstallProgressPayload {
+            id: mv.id.clone(),
+            stage: format!("正在安装 Minecraft {} ({})…", mv.id, kind),
+            progress: 18,
+        },
+    );
 
     let installed_id = match lk {
         LoaderKind::Vanilla => mojang::install_vanilla_version(&mv, &mc_dir, use_bmcl, &custom_name).await?,
         LoaderKind::Fabric => loader::install_fabric_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
-        LoaderKind::Forge => loader::install_forge_instance(&mv, &loader_version, &mc_dir, &java_path, use_bmcl).await?,
-        LoaderKind::OptiFine => loader::install_optifine_instance(&mv, &loader_version, &mc_dir, use_bmcl).await?,
-        LoaderKind::NeoForge | LoaderKind::Quilt => {
-            mojang::install_vanilla_version(&mv, &mc_dir, use_bmcl, &custom_name).await?
-        }
+        LoaderKind::Quilt => loader::install_quilt_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
+        LoaderKind::Forge => loader::install_forge_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
+        LoaderKind::NeoForge => loader::install_neoforge_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
+        LoaderKind::OptiFine => loader::install_optifine_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
     };
-    {
+    let _ = app.emit(
+        "install-progress",
+        InstallProgressPayload {
+            id: installed_id.clone(),
+            stage: "实例安装完成".into(),
+            progress: 100,
+        },
+    );
+    let updated_cfg = {
         let mut g = state.cfg.lock().unwrap();
         g.selected_version = installed_id.clone();
         state.save_if_allowed(&g);
-    }
+        g.clone()
+    };
+    let _ = app.emit("config-updated", &updated_cfg);
     Ok(installed_id)
 }
 
@@ -953,10 +1088,15 @@ pub async fn create_desktop_shortcut_cmd(instance_id: String) -> Result<String, 
 
 #[tauri::command]
 pub async fn export_instance_mrpack_cmd(instance_id: String, mc_version: String, state: State<'_, AppState>) -> Result<usize, String> {
-    let inst_dir = {
+    let (inst_dir, mc_dir) = {
         let g = state.cfg.lock().unwrap();
-        PathBuf::from(&g.game_path).join("versions").join(&instance_id)
+        (resolve_game_dir(&g, &instance_id), PathBuf::from(&g.game_path))
     };
+    let (loader_name, loader_ver) = minecraft::scan_local_instances(&mc_dir)
+        .into_iter()
+        .find(|i| i.id == instance_id)
+        .map(|i| (i.loader, i.loader_version))
+        .unwrap_or_default();
     let default_name = format!("{}.mrpack", instance_id);
     let out = tokio::task::spawn_blocking(move || {
         win_dialog::save_file("导出为 Modrinth 整合包", "Modrinth 整合包 (*.mrpack)|*.mrpack", &default_name)
@@ -964,7 +1104,14 @@ pub async fn export_instance_mrpack_cmd(instance_id: String, mc_version: String,
     .await
     .map_err(|e| e.to_string())?;
     let Some(out_path) = out else { return Ok(0); };
-    parity_services::export_instance_mrpack(&inst_dir, &instance_id, &mc_version, &out_path)
+    parity_services::export_instance_mrpack(
+        &inst_dir,
+        &instance_id,
+        &mc_version,
+        &loader_name,
+        &loader_ver,
+        &out_path,
+    )
 }
 
 // ── 6. VERSION SETTINGS (6 CONTENT SUB-TABS + MOD UPDATER + ADOPTIUM JRE) ────
@@ -1017,7 +1164,7 @@ pub fn toggle_content_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 pub fn delete_content_file(path: String) -> Result<(), String> {
-    mods::delete_content_path(Path::new(&path))
+    win_dialog::delete_to_recycle_bin(Path::new(&path))
 }
 
 #[tauri::command]
@@ -1035,14 +1182,22 @@ pub async fn check_and_update_mods_cmd(
 }
 
 #[tauri::command]
-pub async fn install_adoptium_java_cmd(major: u32, state: State<'_, AppState>) -> Result<String, String> {
+pub async fn install_adoptium_java_cmd(
+    major: u32,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
     let path = parity_services::download_adoptium_java(major).await?;
     let s = path.to_string_lossy().to_string();
-    {
+    let updated_cfg = {
         let mut g = state.cfg.lock().unwrap();
-        g.java_path = s.clone();
-        state.save_if_allowed(&g);
-    }
+        if g.java_path.trim().is_empty() {
+            g.java_path = s.clone();
+            state.save_if_allowed(&g);
+        }
+        g.clone()
+    };
+    let _ = app.emit("config-updated", &updated_cfg);
     Ok(s)
 }
 
@@ -1075,9 +1230,10 @@ pub async fn import_skin_cmd(path: Option<String>) -> Result<String, String> {
 pub async fn upload_skin_to_account_cmd(
     skin_name: String,
     slim: bool,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let acc = state.cfg.lock().unwrap().active_account();
+    let mut acc = state.cfg.lock().unwrap().active_account();
     let username = acc.username.clone();
     let skins = skin::load_saved_skins(&username);
     let sk = skins
@@ -1086,6 +1242,21 @@ pub async fn upload_skin_to_account_cmd(
         .ok_or_else(|| format!("未找到皮肤 {}", skin_name))?;
     let bytes = sk.png_bytes()?;
     if acc.kind == AccountKind::Microsoft {
+        let now = chrono::Utc::now().timestamp();
+        let needs_refresh =
+            acc.access_token.is_empty() || acc.expiry_unix == 0 || now > acc.expiry_unix - 600;
+        if needs_refresh && !acc.refresh_token.is_empty() {
+            if let Ok(refreshed) = auth::refresh_microsoft_account(&acc).await {
+                acc = refreshed.clone();
+                let updated_cfg = {
+                    let mut g = state.cfg.lock().unwrap();
+                    g.upsert_account(refreshed);
+                    state.save_if_allowed(&g);
+                    g.clone()
+                };
+                let _ = app.emit("config-updated", &updated_cfg);
+            }
+        }
         let msg = parity_services::upload_skin_to_mojang(&acc.access_token, bytes.clone(), slim).await?;
         let _ = skin::save_account_skin_backup(&username, &bytes).await;
         Ok(msg)
@@ -1131,7 +1302,7 @@ pub fn analyze_crash_cmd(raw: String) -> CrashReportPayload {
 pub async fn read_text_file_dialog() -> Option<String> {
     tokio::task::spawn_blocking(|| {
         win_dialog::pick_file("选择崩溃报告或日志文件", "日志 (*.log;*.txt)|*.log;*.txt")
-            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|p| std::fs::read(p).ok().map(|b| String::from_utf8_lossy(&b).into_owned()))
     })
     .await
     .ok()
@@ -1251,50 +1422,91 @@ pub struct FileDropOutcome {
     pub message: String,
 }
 
+fn classify_zip_dest_folder(path: &Path) -> &'static str {
+    if let Ok(file) = std::fs::File::open(path) {
+        if let Ok(mut zip) = zip::ZipArchive::new(file) {
+            let mut has_pack_mcmeta = false;
+            let mut has_shaders = false;
+            for i in 0..zip.len().min(64) {
+                if let Ok(entry) = zip.by_index(i) {
+                    let n = entry.name().to_ascii_lowercase();
+                    if n == "pack.mcmeta" || n.ends_with("/pack.mcmeta") {
+                        has_pack_mcmeta = true;
+                    }
+                    if n.starts_with("shaders/") || n.contains("/shaders/") {
+                        has_shaders = true;
+                    }
+                }
+            }
+            if has_shaders {
+                return "shaderpacks";
+            }
+            if has_pack_mcmeta {
+                return "resourcepacks";
+            }
+        }
+    }
+    "mods"
+}
+
 #[tauri::command]
 pub async fn handle_file_drop_cmd(paths: Vec<String>, state: State<'_, AppState>) -> Result<FileDropOutcome, String> {
-    let Some(first) = paths.first() else {
+    if paths.is_empty() {
         return Err("没有接收到文件".into());
-    };
-    let p = PathBuf::from(first);
-    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if ext == "png" {
-        let dest = skin::import_skin_file(&p)?;
-        return Ok(FileDropOutcome {
-            kind: "skin".into(),
-            message: format!("皮肤已导入：{}", dest.file_name().unwrap_or_default().to_string_lossy()),
-        });
     }
-    if ext == "mrpack" {
-        let (mc_dir, prefer_mcim) = {
-            let g = state.cfg.lock().unwrap();
-            (PathBuf::from(&g.game_path), g.prefer_mcim_mirror)
-        };
-        let (pack, n) = mods::import_mrpack(&p, &mc_dir, prefer_mcim).await?;
-        {
-            let mut g = state.cfg.lock().unwrap();
-            g.selected_version = pack.clone();
-            state.save_if_allowed(&g);
+    let mut last_kind = String::new();
+    let mut summary: Vec<String> = Vec::new();
+    for raw in &paths {
+        let p = PathBuf::from(raw);
+        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        if ext == "png" {
+            let dest = skin::import_skin_file(&p)?;
+            last_kind = "skin".into();
+            summary.push(format!("皮肤 {}", dest.file_name().unwrap_or_default().to_string_lossy()));
+        } else if ext == "mrpack" {
+            let (mc_dir, prefer_mcim, java_cfg) = {
+                let g = state.cfg.lock().unwrap();
+                (PathBuf::from(&g.game_path), g.prefer_mcim_mirror, g.java_path.clone())
+            };
+            let java_opt = if !java_cfg.trim().is_empty() && Path::new(&java_cfg).is_file() {
+                Some(PathBuf::from(java_cfg))
+            } else {
+                let javas = java::detect_java_runtimes(&mc_dir);
+                java::pick_best_java(&javas, 21)
+            };
+            let (pack, n) = mods::import_mrpack(&p, &mc_dir, prefer_mcim, java_opt.as_deref()).await?;
+            {
+                let mut g = state.cfg.lock().unwrap();
+                g.selected_version = pack.clone();
+                state.save_if_allowed(&g);
+            }
+            last_kind = "mrpack".into();
+            summary.push(format!("整合包 {}（{} 个文件）", pack, n));
+        } else if ext == "jar" || ext == "zip" {
+            let sub = if ext == "zip" { classify_zip_dest_folder(&p) } else { "mods" };
+            let dest_dir = {
+                let g = state.cfg.lock().unwrap();
+                resolve_game_dir(&g, &g.selected_version).join(sub)
+            };
+            std::fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("file.jar").to_string();
+            std::fs::copy(&p, dest_dir.join(&fname)).map_err(|e| e.to_string())?;
+            last_kind = "mod".into();
+            summary.push(format!("{}/{}", sub, fname));
         }
-        return Ok(FileDropOutcome {
-            kind: "mrpack".into(),
-            message: format!("整合包 {} 导入完成（{} 个文件）", pack, n),
-        });
     }
-    if ext == "jar" || ext == "zip" {
-        let mods_dir = {
-            let g = state.cfg.lock().unwrap();
-            resolve_game_dir(&g, &g.selected_version).join("mods")
-        };
-        std::fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
-        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("mod.jar").to_string();
-        std::fs::copy(&p, mods_dir.join(&fname)).map_err(|e| e.to_string())?;
-        return Ok(FileDropOutcome {
-            kind: "mod".into(),
-            message: format!("已安装到 mods/{}", fname),
-        });
+    if summary.is_empty() {
+        return Err("不支持的文件格式（请拖入 .png / .mrpack / .jar / .zip）".into());
     }
-    Err(format!("不支持的文件格式 .{}（请拖入 .png / .mrpack / .jar / .zip）", ext))
+    let msg = if summary.len() == 1 {
+        format!("已导入：{}", summary[0])
+    } else {
+        format!("已批量导入 {} 个文件：{}", summary.len(), summary.iter().take(3).cloned().collect::<Vec<_>>().join("、"))
+    };
+    Ok(FileDropOutcome {
+        kind: last_kind,
+        message: msg,
+    })
 }
 
 // ── 10. GPU WINDOW CAPTURE (FOR 1:1 VISUAL PARITY VERIFICATION) ──────────────

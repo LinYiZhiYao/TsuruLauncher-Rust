@@ -124,12 +124,27 @@ async fn do_slp(host: &str, port: u16, addr: &str) -> Result<ServerStatus, Strin
 }
 
 fn parse_host_port(raw: &str) -> (String, u16) {
-    if let Some((h, p)) = raw.rsplit_once(':') {
+    let s = raw.trim();
+    if let Some(rest) = s.strip_prefix('[') {
+        if let Some((h, tail)) = rest.split_once(']') {
+            if let Some(port_str) = tail.strip_prefix(':') {
+                if let Ok(port) = port_str.parse::<u16>() {
+                    return (h.to_string(), port);
+                }
+            }
+            return (h.to_string(), 25565);
+        }
+    }
+    // Bare IPv6 address has multiple colons without brackets
+    if s.matches(':').count() > 1 {
+        return (s.to_string(), 25565);
+    }
+    if let Some((h, p)) = s.rsplit_once(':') {
         if let Ok(port) = p.parse::<u16>() {
             return (h.to_string(), port);
         }
     }
-    (raw.to_string(), 25565)
+    (s.to_string(), 25565)
 }
 
 fn write_varint(buf: &mut Vec<u8>, mut val: i32) {
@@ -150,14 +165,14 @@ async fn read_varint(stream: &mut TcpStream) -> Result<i32, String> {
     let mut num_read = 0;
     let mut result: i32 = 0;
     loop {
+        if num_read >= 5 {
+            return Err("VarInt 溢出".into());
+        }
         let mut b = [0u8; 1];
         stream.read_exact(&mut b).await.map_err(|e| e.to_string())?;
         let byte = b[0];
         result |= ((byte & 0x7F) as i32) << (7 * num_read);
         num_read += 1;
-        if num_read > 5 {
-            return Err("VarInt 溢出".into());
-        }
         if (byte & 0x80) == 0 {
             break;
         }

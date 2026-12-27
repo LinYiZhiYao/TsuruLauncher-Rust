@@ -1,6 +1,6 @@
 use crate::core::config::tsuru_local_cache_dir;
 use crate::core::loader;
-use crate::core::modrinth::build_http_client;
+use crate::core::modrinth::build_download_client;
 use crate::core::mojang;
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -184,7 +184,7 @@ pub fn inspect_mod_jar(jar_path: &Path, disabled: bool) -> ModJarInfo {
                 return info;
             }
             if let Some(txt) = read_zip_text(&mut zip, "quilt.mod.json") {
-                parse_fabric_json(&txt, "Quilt", &mut info);
+                parse_quilt_json(&txt, &mut info);
                 return info;
             }
             if let Some(txt) = read_zip_text(&mut zip, "META-INF/neoforge.mods.toml") {
@@ -239,6 +239,37 @@ fn parse_fabric_json(txt: &str, loader: &str, info: &mut ModJarInfo) {
             else if let Some(arr) = mc.as_array() {
                 for item in arr.iter().take(2) {
                     if let Some(s) = item.as_str() { info.game_versions.push(s.to_string()); }
+                }
+            }
+        }
+    }
+}
+
+fn parse_quilt_json(txt: &str, info: &mut ModJarInfo) {
+    info.loader = "Quilt".into();
+    if let Ok(v) = serde_json::from_str::<Value>(txt) {
+        let ql = v.get("quilt_loader").unwrap_or(&v);
+        if let Some(id) = ql.get("id").and_then(|s| s.as_str()) {
+            info.mod_id = id.to_string();
+        }
+        if let Some(name) = ql
+            .get("metadata")
+            .and_then(|m| m.get("name"))
+            .and_then(|s| s.as_str())
+        {
+            if !name.trim().is_empty() {
+                info.display_name = name.to_string();
+            }
+        }
+        if let Some(ver) = ql.get("version").and_then(|s| s.as_str()) {
+            info.version = ver.to_string();
+        }
+        if let Some(deps) = ql.get("depends").and_then(|d| d.as_array()) {
+            for dep in deps {
+                if dep.get("id").and_then(|s| s.as_str()) == Some("minecraft") {
+                    if let Some(vs) = dep.get("versions").and_then(|x| x.as_str()) {
+                        info.game_versions.push(vs.to_string());
+                    }
                 }
             }
         }
@@ -344,12 +375,25 @@ pub fn scan_recent_worlds(game_dir: &Path) -> Vec<SavedWorld> {
     rows.into_iter().take(6).map(|(_, w)| w).collect()
 }
 
+fn safe_rel_path(raw: &str) -> Option<PathBuf> {
+    let normalized = raw.replace('\\', "/");
+    let mut out = PathBuf::new();
+    for comp in Path::new(&normalized).components() {
+        match comp {
+            std::path::Component::Normal(seg) => out.push(seg),
+            std::path::Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    if out.as_os_str().is_empty() { None } else { Some(out) }
+}
+
 pub fn clone_instance(mc_dir: &Path, src_id: &str, new_id: &str) -> Result<String, String> {
-    let clean = new_id.trim();
-    if clean.is_empty() { return Err("请输入新实例名称".into()); }
+    let clean_src = mojang::sanitize_instance_id(src_id)?;
+    let clean = mojang::sanitize_instance_id(new_id)?;
     let versions_dir = mc_dir.join("versions");
-    let src_dir = versions_dir.join(src_id);
-    let dst_dir = versions_dir.join(clean);
+    let src_dir = versions_dir.join(&clean_src);
+    let dst_dir = versions_dir.join(&clean);
     if !src_dir.is_dir() { return Err("源实例目录不存在".into()); }
     if dst_dir.exists() { return Err(format!("目标实例 {} 已存在", clean)); }
     for entry in WalkDir::new(&src_dir).into_iter().flatten() {
@@ -362,44 +406,51 @@ pub fn clone_instance(mc_dir: &Path, src_id: &str, new_id: &str) -> Result<Strin
             fs::copy(entry.path(), &target).map_err(|e| e.to_string())?;
         }
     }
-    let old_json = dst_dir.join(format!("{}.json", src_id));
+    let old_json = dst_dir.join(format!("{}.json", clean_src));
     let new_json = dst_dir.join(format!("{}.json", clean));
     if old_json.is_file() {
         if let Ok(raw) = fs::read_to_string(&old_json) {
             if let Ok(mut v) = serde_json::from_str::<Value>(&raw) {
-                if let Some(o) = v.as_object_mut() { o.insert("id".into(), Value::String(clean.to_string())); }
+                if let Some(o) = v.as_object_mut() {
+                    if !o.contains_key("inheritsFrom") && !o.contains_key("tsuru_mc_version") {
+                        o.insert("tsuru_mc_version".into(), Value::String(clean_src.clone()));
+                    }
+                    o.insert("id".into(), Value::String(clean.clone()));
+                }
                 let _ = fs::write(&new_json, serde_json::to_string_pretty(&v).unwrap_or(raw));
                 let _ = fs::remove_file(&old_json);
             }
         }
     }
-    let old_jar = dst_dir.join(format!("{}.jar", src_id));
+    let old_jar = dst_dir.join(format!("{}.jar", clean_src));
     if old_jar.is_file() { let _ = fs::rename(&old_jar, dst_dir.join(format!("{}.jar", clean))); }
-    Ok(clean.to_string())
+    Ok(clean)
 }
 
 pub fn delete_instance(mc_dir: &Path, instance_id: &str) -> Result<(), String> {
-    let dir = mc_dir.join("versions").join(instance_id);
+    let clean = mojang::sanitize_instance_id(instance_id)?;
+    let dir = mc_dir.join("versions").join(&clean);
     if !dir.is_dir() { return Err("实例目录不存在".into()); }
     fs::remove_dir_all(&dir).map_err(|e| format!("删除实例失败: {}", e))
 }
 
-/// Full `.mrpack` importer (1:1 with WPF `ModpackService`): installs Fabric/Vanilla version JSON from `dependencies`,
-/// avoids directory collisions, extracts overrides with Zip Slip guard, and downloads client files concurrently with SHA-1 verification!
-pub async fn import_mrpack(mrpack_path: &Path, mc_dir: &Path, prefer_mcim: bool) -> Result<(String, usize), String> {
+/// Full `.mrpack` importer (1:1 with WPF `ModpackService`): installs Fabric/Quilt/Forge/NeoForge/Vanilla from `dependencies`,
+/// avoids directory collisions, extracts overrides with strict Component::Normal Zip Slip guard, and downloads client files concurrently with SHA-1!
+pub async fn import_mrpack(mrpack_path: &Path, mc_dir: &Path, prefer_mcim: bool, java_path: Option<&Path>) -> Result<(String, usize), String> {
     let file = fs::File::open(mrpack_path).map_err(|e| format!("打开整合包失败: {}", e))?;
     let mut zip = zip::ZipArchive::new(file).map_err(|e| format!("无效的 .mrpack 压缩包: {}", e))?;
 
     let index_text = read_zip_text(&mut zip, "modrinth.index.json")
         .ok_or("整合包缺少 modrinth.index.json")?;
     let index: Value = serde_json::from_str(&index_text).map_err(|e| e.to_string())?;
-    let base_name: String = index
+    let raw_name: String = index
         .get("name")
         .and_then(|s| s.as_str())
         .unwrap_or("Imported-Modpack")
         .chars()
         .map(|c| if "\\/:*?\"<>|".contains(c) { '_' } else { c })
         .collect();
+    let base_name = mojang::sanitize_instance_id(&raw_name).unwrap_or_else(|_| "Imported-Modpack".into());
 
     let mut pack_name = base_name.clone();
     if mc_dir.join("versions").join(&pack_name).exists() {
@@ -410,22 +461,29 @@ pub async fn import_mrpack(mrpack_path: &Path, mc_dir: &Path, prefer_mcim: bool)
     fs::create_dir_all(&dest_dir).map_err(|e| e.to_string())?;
     let _ = fs::write(dest_dir.join("modrinth.index.json"), &index_text);
 
-    // 1. Resolve Minecraft + Fabric dependency and generate playable `<pack_name>.json`!
+    // 1. Resolve Minecraft + Loader (Fabric / Quilt / Forge / NeoForge / Vanilla) and generate `<pack_name>.json`!
     if let Some(deps) = index.get("dependencies").and_then(|d| d.as_object()) {
         if let Some(mc_ver) = deps.get("minecraft").and_then(|s| s.as_str()) {
-            if let Ok(manifest) = mojang::fetch_version_manifest(prefer_mcim).await {
-                if let Some(mv) = manifest.into_iter().find(|m| m.id == mc_ver) {
-                    if let Some(fab_ver) = deps.get("fabric-loader").and_then(|s| s.as_str()) {
-                        let _ = loader::install_fabric_instance(&mv, fab_ver, &pack_name, mc_dir, prefer_mcim).await;
-                    } else {
-                        let _ = mojang::install_vanilla_version(&mv, mc_dir, prefer_mcim, &pack_name).await;
-                    }
+            let manifest = mojang::fetch_version_manifest(prefer_mcim).await?;
+            if let Some(mv) = manifest.into_iter().find(|m| m.id == mc_ver) {
+                if let Some(fab_ver) = deps.get("fabric-loader").and_then(|s| s.as_str()) {
+                    loader::install_fabric_instance(&mv, fab_ver, &pack_name, mc_dir, prefer_mcim).await?;
+                } else if let Some(quilt_ver) = deps.get("quilt-loader").and_then(|s| s.as_str()) {
+                    loader::install_quilt_instance(&mv, quilt_ver, &pack_name, mc_dir, prefer_mcim).await?;
+                } else if let Some(forge_ver) = deps.get("forge").and_then(|s| s.as_str()) {
+                    let jp = java_path.ok_or("导入 Forge 整合包需要先配置本机 Java")?;
+                    loader::install_forge_instance(&mv, forge_ver, &pack_name, mc_dir, jp, prefer_mcim).await?;
+                } else if let Some(nf_ver) = deps.get("neoforge").and_then(|s| s.as_str()) {
+                    let jp = java_path.ok_or("导入 NeoForge 整合包需要先配置本机 Java")?;
+                    loader::install_neoforge_instance(&mv, nf_ver, &pack_name, mc_dir, jp, prefer_mcim).await?;
+                } else {
+                    mojang::install_vanilla_version(&mv, mc_dir, prefer_mcim, &pack_name).await?;
                 }
             }
         }
     }
 
-    // 2. Extract overrides/ and client-overrides/
+    // 2. Extract overrides/ and client-overrides/ with strict Component::Normal Zip Slip protection
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| e.to_string())?;
         let name = entry.name().to_string();
@@ -433,21 +491,22 @@ pub async fn import_mrpack(mrpack_path: &Path, mc_dir: &Path, prefer_mcim: bool)
             .strip_prefix("overrides/")
             .or_else(|| name.strip_prefix("client-overrides/"));
         if let Some(rel_path) = rel {
-            if rel_path.is_empty() || entry.is_dir() || rel_path.contains("..") { continue; }
-            let out_path = dest_dir.join(rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+            if entry.is_dir() { continue; }
+            let Some(clean_rel) = safe_rel_path(rel_path) else { continue };
+            let out_path = dest_dir.join(clean_rel);
             if let Some(parent) = out_path.parent() { let _ = fs::create_dir_all(parent); }
             if let Ok(mut out) = fs::File::create(&out_path) { let _ = std::io::copy(&mut entry, &mut out); }
         }
     }
 
-    // 3. Download client files in 6-way concurrent batches with SHA-1 verification
+    // 3. Download client files in 8-way concurrent batches with SHA-1 verification + long-timeout download client
     let mut downloads: Vec<(PathBuf, Vec<String>, String)> = Vec::new();
     if let Some(files) = index.get("files").and_then(|f| f.as_array()) {
         for f in files {
             let client_env = f.get("env").and_then(|e| e.get("client")).and_then(|s| s.as_str()).unwrap_or("required");
             if client_env == "unsupported" { continue; }
             let Some(rel) = f.get("path").and_then(|p| p.as_str()) else { continue };
-            if rel.contains("..") { continue; }
+            let Some(clean_rel) = safe_rel_path(rel) else { continue };
             let sha1 = f.get("hashes").and_then(|h| h.get("sha1")).and_then(|s| s.as_str()).unwrap_or("").to_string();
             let urls: Vec<String> = f
                 .get("downloads")
@@ -455,14 +514,14 @@ pub async fn import_mrpack(mrpack_path: &Path, mc_dir: &Path, prefer_mcim: bool)
                 .map(|arr| arr.iter().filter_map(|u| u.as_str().map(|s| s.to_string())).collect())
                 .unwrap_or_default();
             if !urls.is_empty() {
-                downloads.push((dest_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR)), urls, sha1));
+                downloads.push((dest_dir.join(clean_rel), urls, sha1));
             }
         }
     }
 
-    let client = build_http_client();
+    let client = build_download_client();
     let mut ok_count = 0usize;
-    for batch in downloads.chunks(6) {
+    for batch in downloads.chunks(8) {
         let mut handles = Vec::new();
         for (out_path, urls, expected_sha1) in batch {
             let c = client.clone();

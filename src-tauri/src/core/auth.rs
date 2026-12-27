@@ -104,23 +104,50 @@ pub fn microsoft_authorize_url() -> String {
     )
 }
 
-/// Extracts `code=...` whether the user pasted the full redirect URL or just the bare auth code.
+/// Extracts `code=...` cleanly (respects query param boundaries, strips `#fragment`, percent-decodes).
 pub fn extract_oauth_code(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("请粘贴浏览器登录完成后的跳转链接或授权码".into());
     }
-    if let Some(pos) = trimmed.find("code=") {
-        let rest = &trimmed[pos + 5..];
-        let code = rest.split('&').next().unwrap_or("").trim();
-        if !code.is_empty() {
-            return Ok(code.to_string());
+    let no_frag = trimmed.split('#').next().unwrap_or(trimmed);
+    let query = no_frag.split_once('?').map(|(_, q)| q).unwrap_or(no_frag);
+    for pair in query.split('&') {
+        if let Some(val) = pair.strip_prefix("code=") {
+            let decoded = percent_decode(val.trim());
+            if !decoded.is_empty() {
+                return Ok(decoded);
+            }
         }
     }
     if trimmed.starts_with("http") {
         return Err("链接中未找到 code= 参数，请确认已完成微软登录并复制了完整地址栏 URL".into());
     }
     Ok(trimmed.to_string())
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(val) = u8::from_str_radix(hex_str, 16) {
+                    out.push(val);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
 }
 
 /// Complete Microsoft OAuth2 -> Xbox Live -> XSTS -> Minecraft Services -> Profile pipeline (1:1 with `AuthenticationService.cs`).

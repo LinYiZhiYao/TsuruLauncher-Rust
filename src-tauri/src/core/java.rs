@@ -27,11 +27,15 @@ pub fn detect_java_runtimes(minecraft_dir: &Path) -> Vec<JavaRuntime> {
         }
     };
 
-    // 1. JAVA_HOME
+    // 1. JAVA_HOME (prefer javaw.exe; fallback to java.exe only if javaw.exe absent)
     if let Ok(jh) = std::env::var("JAVA_HOME") {
         let base = PathBuf::from(jh).join("bin");
-        push_if_exists(base.join("javaw.exe"));
-        push_if_exists(base.join("java.exe"));
+        let javaw = base.join("javaw.exe");
+        if javaw.is_file() {
+            push_if_exists(javaw);
+        } else {
+            push_if_exists(base.join("java.exe"));
+        }
     }
 
     // 2. Program Files / Program Files (x86) / LocalAppData common JDK vendors
@@ -51,7 +55,7 @@ pub fn detect_java_runtimes(minecraft_dir: &Path) -> Vec<JavaRuntime> {
         if !root.is_dir() {
             continue;
         }
-        for entry in walkdir::WalkDir::new(root).max_depth(4).into_iter().flatten() {
+        for entry in walkdir::WalkDir::new(root).max_depth(6).into_iter().flatten() {
             if entry.file_type().is_file() {
                 if let Some(name) = entry.file_name().to_str() {
                     if name.eq_ignore_ascii_case("javaw.exe") {
@@ -107,6 +111,9 @@ pub fn probe_java(javaw_or_java: &Path) -> Option<JavaRuntime> {
     cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
 
     let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
     let combined = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stderr),
@@ -115,6 +122,9 @@ pub fn probe_java(javaw_or_java: &Path) -> Option<JavaRuntime> {
 
     let version_raw = extract_quoted(&combined).unwrap_or_else(|| "unknown".into());
     let major = parse_major(&version_raw);
+    if major == 0 {
+        return None;
+    }
     let vendor = if combined.contains("Temurin") || combined.contains("Adoptium") {
         "Eclipse Temurin"
     } else if combined.contains("Microsoft") {
@@ -144,18 +154,26 @@ pub fn pick_best_java(runtimes: &[JavaRuntime], required_major: u32) -> Option<P
     if runtimes.is_empty() {
         return None;
     }
-    // Prefer exact match, then lowest major >= required_major, else highest available
+    // Prefer exact match, then lowest compatible major >= required_major
+    // For legacy MC needing Java 8, never jump to Java 21+ unless no Java <= 17 exists
     if let Some(exact) = runtimes.iter().find(|r| r.major == required_major) {
         return Some(exact.path.clone());
     }
-    if let Some(compat) = runtimes
+    if required_major <= 8 {
+        if let Some(compat) = runtimes
+            .iter()
+            .filter(|r| r.major >= required_major && r.major <= 17)
+            .min_by_key(|r| r.major)
+        {
+            return Some(compat.path.clone());
+        }
+        return None;
+    }
+    runtimes
         .iter()
         .filter(|r| r.major >= required_major)
         .min_by_key(|r| r.major)
-    {
-        return Some(compat.path.clone());
-    }
-    Some(runtimes[0].path.clone())
+        .map(|r| r.path.clone())
 }
 
 fn extract_quoted(s: &str) -> Option<String> {

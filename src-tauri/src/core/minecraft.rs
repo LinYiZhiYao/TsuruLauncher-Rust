@@ -2,7 +2,7 @@ use crate::core::auth::{self, Account, AccountKind};
 use crate::core::config::tsuru_appdata_dir;
 use md5::{Digest, Md5};
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -127,11 +127,54 @@ pub fn scan_local_instances(minecraft_dir: &Path) -> Vec<LocalInstance> {
         };
 
         let inherits = val.get("inheritsFrom").and_then(|v| v.as_str()).unwrap_or("");
+        let tsuru_mc = val.get("tsuru_mc_version").and_then(|v| v.as_str()).unwrap_or("");
         let mc_version = if !inherits.is_empty() {
             inherits.to_string()
+        } else if !tsuru_mc.is_empty() {
+            tsuru_mc.to_string()
         } else {
             id.clone()
         };
+
+        let parent_val = if !inherits.is_empty() {
+            let parent_json = versions_dir.join(inherits).join(format!("{}.json", inherits));
+            fs::read_to_string(parent_json)
+                .ok()
+                .and_then(|pr| serde_json::from_str::<Value>(&pr).ok())
+        } else {
+            None
+        };
+
+        let has_main_class = val
+            .get("mainClass")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+            || parent_val
+                .as_ref()
+                .and_then(|p| p.get("mainClass"))
+                .and_then(|v| v.as_str())
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+        let parent_missing = !inherits.is_empty() && parent_val.is_none();
+
+        if !has_main_class || parent_missing {
+            list.push(LocalInstance {
+                id,
+                mc_version,
+                loader: "损坏".into(),
+                loader_version: String::new(),
+                release_type: "broken".into(),
+                required_java: 21,
+                version_dir: dir,
+                mod_count,
+                last_modified_unix,
+                is_broken: true,
+                has_modpack_meta,
+                has_servers_dat,
+            });
+            continue;
+        }
 
         let (loader, loader_version) = detect_loader(&id, &val);
         let release_type = val
@@ -146,16 +189,13 @@ pub fn scan_local_instances(minecraft_dir: &Path) -> Vec<LocalInstance> {
             .and_then(|m| m.as_u64())
             .unwrap_or(0) as u32;
 
-        if required_java == 0 && !inherits.is_empty() {
-            let parent_json = versions_dir.join(inherits).join(format!("{}.json", inherits));
-            if let Ok(pr) = fs::read_to_string(parent_json) {
-                if let Ok(pv) = serde_json::from_str::<Value>(&pr) {
-                    required_java = pv
-                        .get("javaVersion")
-                        .and_then(|j| j.get("majorVersion"))
-                        .and_then(|m| m.as_u64())
-                        .unwrap_or(0) as u32;
-                }
+        if required_java == 0 {
+            if let Some(ref pv) = parent_val {
+                required_java = pv
+                    .get("javaVersion")
+                    .and_then(|j| j.get("majorVersion"))
+                    .and_then(|m| m.as_u64())
+                    .unwrap_or(0) as u32;
             }
         }
         if required_java == 0 {
@@ -190,27 +230,67 @@ pub fn scan_local_instances(minecraft_dir: &Path) -> Vec<LocalInstance> {
 fn detect_loader(id: &str, json: &Value) -> (String, String) {
     let main_class = json.get("mainClass").and_then(|v| v.as_str()).unwrap_or("");
     let lower = id.to_ascii_lowercase();
+    let lib_names: Vec<&str> = json
+        .get("libraries")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|l| l.get("name").and_then(|n| n.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
 
-    if main_class.contains("fabric") || lower.contains("fabric") {
-        let ver = extract_after(&lower, "fabric-loader-")
+    let find_lib_ver = |prefix: &str| -> Option<String> {
+        lib_names.iter().find_map(|n| {
+            let rest = n.strip_prefix(prefix)?;
+            let ver = rest.split(':').next()?.trim();
+            if ver.is_empty() { None } else { Some(ver.to_string()) }
+        })
+    };
+
+    if main_class.contains("quilt")
+        || lower.contains("quilt")
+        || lib_names.iter().any(|n| n.starts_with("org.quiltmc:quilt-loader:"))
+    {
+        let ver = find_lib_ver("org.quiltmc:quilt-loader:")
+            .or_else(|| extract_after(&lower, "quilt-loader-"))
+            .or_else(|| extract_after(&lower, "quilt-"))
+            .unwrap_or_default();
+        return ("Quilt".into(), ver);
+    }
+    if main_class.contains("fabric")
+        || lower.contains("fabric")
+        || lib_names.iter().any(|n| n.starts_with("net.fabricmc:fabric-loader:"))
+    {
+        let ver = find_lib_ver("net.fabricmc:fabric-loader:")
+            .or_else(|| extract_after(&lower, "fabric-loader-"))
             .or_else(|| extract_after(&lower, "fabric-"))
             .unwrap_or_default();
         return ("Fabric".into(), ver);
     }
-    if main_class.contains("quilt") || lower.contains("quilt") {
-        let ver = extract_after(&lower, "quilt-loader-").unwrap_or_default();
-        return ("Quilt".into(), ver);
-    }
-    if lower.contains("neoforge") || main_class.contains("neoforge") {
-        let ver = extract_after(&lower, "neoforge-").unwrap_or_default();
+    if lower.contains("neoforge")
+        || main_class.contains("neoforge")
+        || lib_names.iter().any(|n| n.starts_with("net.neoforged:"))
+    {
+        let ver = find_lib_ver("net.neoforged:neoforge:")
+            .or_else(|| extract_after(&lower, "neoforge-"))
+            .unwrap_or_default();
         return ("NeoForge".into(), ver);
     }
-    if lower.contains("forge") || main_class.contains("cpw.mods") || main_class.contains("minecraftforge") {
-        let ver = extract_after(&lower, "forge-").unwrap_or_default();
+    if lower.contains("forge")
+        || main_class.contains("cpw.mods")
+        || main_class.contains("minecraftforge")
+        || lib_names.iter().any(|n| n.starts_with("net.minecraftforge:forge:"))
+    {
+        let ver = find_lib_ver("net.minecraftforge:forge:")
+            .map(|v| v.split('-').nth(1).unwrap_or(&v).to_string())
+            .or_else(|| extract_after(&lower, "forge-"))
+            .unwrap_or_default();
         return ("Forge".into(), ver);
     }
-    if lower.contains("optifine") {
-        return ("OptiFine".into(), String::new());
+    if lower.contains("optifine") || lib_names.iter().any(|n| n.starts_with("optifine:")) {
+        let ver = find_lib_ver("optifine:OptiFine:").unwrap_or_default();
+        return ("OptiFine".into(), ver);
     }
     ("Vanilla".into(), String::new())
 }
@@ -225,7 +305,7 @@ fn extract_after(haystack: &str, needle: &str) -> Option<String> {
     if token.is_empty() { None } else { Some(token) }
 }
 
-fn infer_java_from_mc(mc: &str) -> u32 {
+pub fn infer_java_from_mc(mc: &str) -> u32 {
     let nums: Vec<u32> = mc
         .split('.')
         .filter_map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
@@ -265,7 +345,9 @@ pub struct LaunchRequest {
     pub minecraft_dir: PathBuf,
     pub version_id: String,
     pub java_path: PathBuf,
+    pub java_major: u32,
     pub account: Account,
+    pub min_ram_mb: u32,
     pub max_ram_mb: u32,
     pub version_isolation: bool,
     pub use_generational_zgc: bool,
@@ -294,7 +376,8 @@ pub struct LaunchOutcome {
 
 #[derive(Debug)]
 pub struct LiveProcessBuffer {
-    pub lines: Vec<String>,
+    pub lines: VecDeque<String>,
+    pub total_lines: usize,
     pub exited: bool,
     pub exit_code: Option<i32>,
     pub elapsed_secs: u64,
@@ -303,12 +386,87 @@ pub struct LiveProcessBuffer {
 impl Default for LiveProcessBuffer {
     fn default() -> Self {
         Self {
-            lines: Vec::new(),
+            lines: VecDeque::with_capacity(256),
+            total_lines: 0,
             exited: false,
             exit_code: None,
             elapsed_secs: 0,
         }
     }
+}
+
+impl LiveProcessBuffer {
+    pub fn push_line(&mut self, line: String) {
+        if self.lines.len() >= 3000 {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(line);
+        self.total_lines += 1;
+    }
+
+    pub fn lines_since(&self, since_total: usize) -> (Vec<String>, usize) {
+        let new_count = self.total_lines.saturating_sub(since_total).min(self.lines.len());
+        if new_count == 0 {
+            return (Vec::new(), self.total_lines);
+        }
+        let start = self.lines.len() - new_count;
+        let out = self.lines.iter().skip(start).cloned().collect();
+        (out, self.total_lines)
+    }
+}
+
+fn split_shell_args(raw: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut quote: Option<char> = None;
+    for ch in raw.chars() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some(_) => cur.push(ch),
+            None if ch == '"' || ch == '\'' => quote = Some(ch),
+            None if ch.is_whitespace() => {
+                if !cur.is_empty() {
+                    out.push(std::mem::take(&mut cur));
+                }
+            }
+            None => cur.push(ch),
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+fn is_legacy_quickplay_mc(mc: &str) -> bool {
+    let nums: Vec<u32> = mc
+        .split('.')
+        .filter_map(|p| p.chars().take_while(|c| c.is_ascii_digit()).collect::<String>().parse().ok())
+        .collect();
+    nums.len() >= 2 && nums[0] == 1 && nums[1] < 20
+}
+
+fn split_host_port(addr: &str) -> (String, String) {
+    let trimmed = addr.trim();
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        if let Some(end) = rest.find(']') {
+            let host = rest[..end].to_string();
+            let port = rest[end + 1..]
+                .strip_prefix(':')
+                .filter(|p| !p.is_empty())
+                .unwrap_or("25565")
+                .to_string();
+            return (host, port);
+        }
+    }
+    if trimmed.matches(':').count() == 1 {
+        if let Some((h, p)) = trimmed.rsplit_once(':') {
+            if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) {
+                return (h.to_string(), p.to_string());
+            }
+        }
+    }
+    (trimmed.to_string(), "25565".to_string())
 }
 
 /// Complete launch pipeline: Pre-launch hook w/ timeout -> MS/Yggdrasil validate & refresh (persisted!) ->
@@ -336,7 +494,10 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
 
     if account.kind == AccountKind::Microsoft {
         let now = chrono::Utc::now().timestamp();
-        if account.access_token.is_empty() || (account.expiry_unix > 0 && now > account.expiry_unix - 600) {
+        let needs_refresh = account.access_token.is_empty()
+            || account.expiry_unix == 0
+            || now > account.expiry_unix - 600;
+        if needs_refresh {
             if !account.refresh_token.is_empty() {
                 let refreshed = auth::refresh_microsoft_account(&account)
                     .await
@@ -449,10 +610,18 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
 
     let assets_dir = req.minecraft_dir.join("assets");
 
-    let mut args: Vec<String> = vec![format!("-Xmx{}M", req.max_ram_mb.max(512))];
-    if req.use_generational_zgc {
+    let max_ram = req.max_ram_mb.max(512);
+    let mut args: Vec<String> = Vec::new();
+    if req.min_ram_mb >= 256 && req.min_ram_mb <= max_ram {
+        args.push(format!("-Xms{}M", req.min_ram_mb));
+    }
+    args.push(format!("-Xmx{}M", max_ram));
+    let can_use_zgc = req.use_generational_zgc && (req.java_major == 0 || req.java_major >= 15);
+    if can_use_zgc {
         args.push("-XX:+UseZGC".into());
-        args.push("-XX:+ZGenerational".into());
+        if (21..=23).contains(&req.java_major) {
+            args.push("-XX:+ZGenerational".into());
+        }
     } else {
         args.extend([
             "-XX:+UnlockExperimentalVMOptions".into(),
@@ -468,8 +637,8 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     args.push("-Dminecraft.launcher.brand=TsuruLauncherRS".into());
     args.push("-Dminecraft.launcher.version=1.2.0".into());
 
-    for tok in req.extra_jvm_args.split_whitespace() {
-        args.push(tok.to_string());
+    for tok in split_shell_args(&req.extra_jvm_args) {
+        args.push(tok);
     }
 
     for source in [parent_json.as_ref(), Some(&child_json)].into_iter().flatten() {
@@ -483,9 +652,7 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
                         &raw_arg, &account.username, &req.version_id, &uuid, &access_token, user_type,
                         &game_dir, &assets_dir, &asset_index, &natives_dir, &libraries_dir, &cp_joined,
                     );
-                    if !args.contains(&expanded) {
-                        args.push(expanded);
-                    }
+                    args.push(expanded);
                 }
             }
         }
@@ -496,23 +663,34 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     args.push(main_class);
 
     let mut game_args: Vec<String> = Vec::new();
-    for source in [parent_json.as_ref(), Some(&child_json)].into_iter().flatten() {
-        if let Some(ga) = source.get("arguments").and_then(|a| a.get("game")).and_then(|v| v.as_array()) {
-            for entry in ga {
-                for raw_arg in extract_allowed_arg_strings(entry) {
-                    game_args.push(expand_vars(
-                        &raw_arg, &account.username, &req.version_id, &uuid, &access_token, user_type,
-                        &game_dir, &assets_dir, &asset_index, &natives_dir, &libraries_dir, &cp_joined,
-                    ));
+    let has_modern_game_args = [parent_json.as_ref(), Some(&child_json)]
+        .into_iter()
+        .flatten()
+        .any(|src| src.get("arguments").and_then(|a| a.get("game")).and_then(|v| v.as_array()).is_some());
+
+    if has_modern_game_args {
+        for source in [parent_json.as_ref(), Some(&child_json)].into_iter().flatten() {
+            if let Some(ga) = source.get("arguments").and_then(|a| a.get("game")).and_then(|v| v.as_array()) {
+                for entry in ga {
+                    for raw_arg in extract_allowed_arg_strings(entry) {
+                        game_args.push(expand_vars(
+                            &raw_arg, &account.username, &req.version_id, &uuid, &access_token, user_type,
+                            &game_dir, &assets_dir, &asset_index, &natives_dir, &libraries_dir, &cp_joined,
+                        ));
+                    }
                 }
             }
-        } else if let Some(legacy) = source.get("minecraftArguments").and_then(|v| v.as_str()) {
-            for tok in legacy.split_whitespace() {
-                game_args.push(expand_vars(
-                    tok, &account.username, &req.version_id, &uuid, &access_token, user_type,
-                    &game_dir, &assets_dir, &asset_index, &natives_dir, &libraries_dir, &cp_joined,
-                ));
-            }
+        }
+    } else if let Some(legacy) = child_json
+        .get("minecraftArguments")
+        .and_then(|v| v.as_str())
+        .or_else(|| parent_json.as_ref().and_then(|p| p.get("minecraftArguments")).and_then(|v| v.as_str()))
+    {
+        for tok in legacy.split_whitespace() {
+            game_args.push(expand_vars(
+                tok, &account.username, &req.version_id, &uuid, &access_token, user_type,
+                &game_dir, &assets_dir, &asset_index, &natives_dir, &libraries_dir, &cp_joined,
+            ));
         }
     }
 
@@ -524,19 +702,28 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
         game_args.push("--height".into());
         game_args.push(req.window_height.clamp(240, 4320).to_string());
     }
-    if !req.window_title.trim().is_empty() {
-        game_args.push("--title".into());
-        game_args.push(req.window_title.trim().to_string());
-    }
+    let resolved_mc_ver = child_json
+        .get("inheritsFrom")
+        .and_then(|v| v.as_str())
+        .or_else(|| child_json.get("tsuru_mc_version").and_then(|v| v.as_str()))
+        .unwrap_or(&req.version_id);
     if let Some(ref srv) = req.quick_play_server {
         let trimmed = srv.trim();
         if !trimmed.is_empty() {
-            game_args.push("--quickPlayMultiplayer".into());
-            game_args.push(trimmed.to_string());
+            if is_legacy_quickplay_mc(resolved_mc_ver) {
+                let (host, port) = split_host_port(trimmed);
+                game_args.push("--server".into());
+                game_args.push(host);
+                game_args.push("--port".into());
+                game_args.push(port);
+            } else {
+                game_args.push("--quickPlayMultiplayer".into());
+                game_args.push(trimmed.to_string());
+            }
         }
     }
-    for tok in req.extra_game_args.split_whitespace() {
-        game_args.push(tok.to_string());
+    for tok in split_shell_args(&req.extra_game_args) {
+        game_args.push(tok);
     }
     args.extend(game_args);
 
@@ -573,17 +760,30 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     let pid = child.id().unwrap_or(0);
     let started_at = Instant::now();
 
-    // If maximize requested, asynchronously maximize Minecraft window via PowerShell Win32 ShowWindow
-    if req.window_maximize && !req.window_fullscreen && pid > 0 {
+    // If maximize or custom title requested, apply asynchronously via Win32 ShowWindow / SetWindowTextW
+    let custom_title = req.window_title.trim().to_string();
+    let want_max = req.window_maximize && !req.window_fullscreen;
+    if (want_max || !custom_title.is_empty()) && pid > 0 {
         tokio::spawn(async move {
+            let safe_title = custom_title.replace('\'', "''");
             for _ in 0..25 {
                 tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+                let max_snippet = if want_max {
+                    "[T.W]::ShowWindow($p.MainWindowHandle, 3) | Out-Null;"
+                } else {
+                    ""
+                };
+                let title_snippet = if !safe_title.is_empty() {
+                    format!("[T.W]::SetWindowTextW($p.MainWindowHandle, '{}') | Out-Null;", safe_title)
+                } else {
+                    String::new()
+                };
                 let script = format!(
                     "$p = Get-Process -Id {} -ErrorAction SilentlyContinue; \
                      if ($p -and $p.MainWindowHandle -ne 0) {{ \
-                       Add-Type -Name W -Namespace T -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n);'; \
-                       [T.W]::ShowWindow($p.MainWindowHandle, 3) | Out-Null; Write-Output 'OK' }}",
-                    pid
+                       Add-Type -Name W -Namespace T -MemberDefinition '[DllImport(\"user32.dll\")] public static extern bool ShowWindow(IntPtr h, int n); [DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern bool SetWindowTextW(IntPtr h, string s);'; \
+                       {} {} Write-Output 'OK' }}",
+                    pid, max_snippet, title_snippet
                 );
                 let mut c = Command::new("powershell");
                 c.args(["-NoProfile", "-Command", &script]);
@@ -599,11 +799,16 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     }
 
     let now_hms = chrono::Local::now().format("%H:%M:%S").to_string();
+    let gc_label = if can_use_zgc {
+        if (21..=23).contains(&req.java_major) { "Generational ZGC" } else { "ZGC" }
+    } else {
+        "G1GC"
+    };
     let initial_logs = vec![
         format!("[{}] [STATUS] 已启动实例 {} (PID {})", now_hms, req.version_id, pid),
         format!("[{}] [STATUS] 账号: {} ({})", now_hms, account.username, account.kind.long_label()),
         format!("[{}] [STATUS] 工作目录: {}", now_hms, game_dir.display()),
-        format!("[{}] [STATUS] 类路径: {} 个 JAR · GC: {}", now_hms, cp_entries.len(), if req.use_generational_zgc { "Generational ZGC" } else { "G1GC" }),
+        format!("[{}] [STATUS] 类路径: {} 个 JAR · GC: {}", now_hms, cp_entries.len(), gc_label),
     ];
 
     let log_dir = tsuru_appdata_dir().join("logs");
@@ -613,58 +818,78 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
 
     let log_buffer = Arc::new(Mutex::new(LiveProcessBuffer::default()));
 
-    if let Some(stdout) = child.stdout.take() {
+    let stdout_task = child.stdout.take().map(|stdout| {
         let buf = Arc::clone(&log_buffer);
         let lf = log_file_path.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stdout).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stdout);
+            let mut raw = Vec::with_capacity(512);
+            while let Ok(n) = reader.read_until(b'\n', &mut raw).await {
+                if n == 0 {
+                    break;
+                }
+                while matches!(raw.last(), Some(b'\n' | b'\r')) {
+                    raw.pop();
+                }
+                let line = String::from_utf8_lossy(&raw).into_owned();
+                raw.clear();
                 let stamped = format!("[{}] {}", chrono::Local::now().format("%H:%M:%S"), line);
                 if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&lf) {
                     let _ = writeln!(f, "{}", stamped);
                 }
                 if let Ok(mut guard) = buf.lock() {
-                    if guard.lines.len() < 3000 {
-                        guard.lines.push(stamped);
-                    }
+                    guard.push_line(stamped);
                 }
             }
-        });
-    }
-    if let Some(stderr) = child.stderr.take() {
+        })
+    });
+    let stderr_task = child.stderr.take().map(|stderr| {
         let buf = Arc::clone(&log_buffer);
         let lf = log_file_path.clone();
         tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
+            let mut reader = BufReader::new(stderr);
+            let mut raw = Vec::with_capacity(512);
+            while let Ok(n) = reader.read_until(b'\n', &mut raw).await {
+                if n == 0 {
+                    break;
+                }
+                while matches!(raw.last(), Some(b'\n' | b'\r')) {
+                    raw.pop();
+                }
+                let line = String::from_utf8_lossy(&raw).into_owned();
+                raw.clear();
                 let stamped = format!("[{}] [ERROR] {}", chrono::Local::now().format("%H:%M:%S"), line);
                 if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&lf) {
                     let _ = writeln!(f, "{}", stamped);
                 }
                 if let Ok(mut guard) = buf.lock() {
-                    if guard.lines.len() < 3000 {
-                        guard.lines.push(stamped);
-                    }
+                    guard.push_line(stamped);
                 }
             }
-        });
-    }
+        })
+    });
 
     let post_cmd = req.post_exit_cmd.clone();
     let buf_exit = Arc::clone(&log_buffer);
     tokio::spawn(async move {
         let code = child.wait().await.ok().and_then(|s| s.code());
+        if let Some(t) = stdout_task {
+            let _ = t.await;
+        }
+        if let Some(t) = stderr_task {
+            let _ = t.await;
+        }
         let elapsed = started_at.elapsed().as_secs();
         if let Ok(mut guard) = buf_exit.lock() {
-            guard.exited = true;
-            guard.exit_code = code;
-            guard.elapsed_secs = elapsed;
-            guard.lines.push(format!(
+            guard.push_line(format!(
                 "[{}] [EXIT] 游戏进程已退出 (退出码 {:?}, 游玩 {} 秒)",
                 chrono::Local::now().format("%H:%M:%S"),
                 code,
                 elapsed
             ));
+            guard.exited = true;
+            guard.exit_code = code;
+            guard.elapsed_secs = elapsed;
         }
         if !post_cmd.trim().is_empty() {
             let mut pc = Command::new("cmd");
@@ -690,11 +915,16 @@ fn rules_allow_windows(node: &Value) -> bool {
     for rule in rules {
         let action = rule.get("action").and_then(|v| v.as_str()).unwrap_or("allow");
         if rule.get("features").is_some() { continue; }
-        let os_match = match rule.get("os").and_then(|o| o.get("name")).and_then(|n| n.as_str()) {
+        let os_obj = rule.get("os");
+        let name_match = match os_obj.and_then(|o| o.get("name")).and_then(|n| n.as_str()) {
             None => true,
             Some(name) => name.eq_ignore_ascii_case("windows"),
         };
-        if os_match { allowed = action == "allow"; }
+        let arch_match = match os_obj.and_then(|o| o.get("arch")).and_then(|a| a.as_str()) {
+            None => true,
+            Some(arch) => matches!(arch.to_ascii_lowercase().as_str(), "x64" | "amd64" | "x86_64"),
+        };
+        if name_match && arch_match { allowed = action == "allow"; }
     }
     allowed
 }

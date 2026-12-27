@@ -183,7 +183,7 @@ pub fn launch_ai_tool(tool: &AiToolInfo) -> Result<String, String> {
         format!("node \"{}\" {}", tool.entry_path, tool.launch_args)
     };
     Command::new("cmd")
-        .args(["/C", "start", &tool.name, "cmd", "/K", &command_line])
+        .args(["/C", "start", "", "cmd", "/K", &command_line])
         .spawn()
         .map_err(|e| format!("拉起终端失败: {}", e))?;
     Ok(format!("已在新终端窗口启动 {}", tool.name))
@@ -192,19 +192,40 @@ pub fn launch_ai_tool(tool: &AiToolInfo) -> Result<String, String> {
 pub fn install_or_update_ai_tool(tool: &AiToolInfo) -> Result<String, String> {
     let cmd_str = format!("npm install -g {}@latest", tool.package);
     Command::new("cmd")
-        .args(["/C", "start", &format!("安装 {}", tool.name), "cmd", "/K", &cmd_str])
+        .args(["/C", "start", "", "cmd", "/K", &cmd_str])
         .spawn()
         .map_err(|e| format!("拉起 npm 安装失败: {}", e))?;
     Ok(format!("已打开终端执行 {}", cmd_str))
 }
 
+fn resolve_node_exe() -> String {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+    let mut cmd = Command::new("where");
+    cmd.arg("node");
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            if let Some(first) = String::from_utf8_lossy(&out.stdout).lines().next() {
+                let p = first.trim();
+                if !p.is_empty() && std::path::Path::new(p).is_file() {
+                    return p.to_string();
+                }
+            }
+        }
+    }
+    "node.exe".to_string()
+}
+
 pub fn create_ai_tool_shortcuts(tools: &[AiToolInfo]) -> Result<usize, String> {
     let mut count = 0usize;
+    let node_path = resolve_node_exe();
     for t in tools {
         if !t.installed {
             continue;
         }
-        let target = if t.is_npm { t.entry_path.as_str() } else { "node.exe" };
+        let target = if t.is_npm { t.entry_path.as_str() } else { node_path.as_str() };
         let args = if t.is_npm {
             t.launch_args.clone()
         } else {

@@ -7,6 +7,15 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body class="mode-dark specular-on">
+  <script>
+    try {
+      const c = JSON.parse(localStorage.getItem('tsuru_theme_cache') || 'null');
+      if (c && c.mode) {
+        document.body.classList.remove('mode-dark', 'mode-light', 'mode-oled');
+        document.body.classList.add('mode-' + c.mode);
+      }
+    } catch (_) {}
+  </script>
   <!-- Layer 0: Custom Wallpaper + GPU Blur + Uniform Scrim + Liquid Ambient Glow -->
   <div id="wallpaper-layer">
     <div id="wallpaper-img"></div>

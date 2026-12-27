@@ -1,5 +1,5 @@
 import { icon } from './icons.js';
-import { applyTheme, parseHex } from './theme.js';
+import { applyTheme, parseHex, rgbToHsl } from './theme.js';
 import {
   SPRING_SNAPPY, SPRING_BOUNCY, EASE_OUT, EASE_IN, EASE_SIDEBAR, EASE_OVERSHOOT,
   installSpringCssVars, animateNavSlider, rememberSegPositions, syncSegmentedThumbs,
@@ -8,7 +8,7 @@ import {
   initLiquidSpecular, initLiquidSmoothScroll,
 } from './motion.js';
 import {
-  esc, trunc, sliderPct, RES_KINDS, renderGlassDropdown,
+  esc, trunc, maskPath, sliderPct, RES_KINDS, renderGlassDropdown,
   renderHome, renderHomeInner, renderHomeFloatCapsule, renderHomeEditDrawer,
   renderVersionSelector, renderVersionSelectorList, renderVersionDirsDrawer,
   renderResources, renderResourcesResults, renderResourceFilterDrawer,
@@ -19,7 +19,10 @@ import {
   renderSkin, renderSkinGalleryInner, renderVersionSettings, renderVsTabBody,
   renderLaunchLog, renderLaunchLogLines, renderDefaultRightDrawer,
 } from './pages-extra.js';
-import { renderLab, renderLabList, renderLabGridCards, renderLabToolDetail, renderSettings } from './pages-lab-settings.js';
+import {
+  renderLab, renderLabList, renderLabGridCards, renderLabToolDetail,
+  renderCrashResultsHtml, computeLabJvmArgs, renderSettings,
+} from './pages-lab-settings.js';
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -80,6 +83,7 @@ const S = {
   launchLogs: [],
   logSearch: '',
   logErrorOnly: false,
+  logAutoScroll: true,
 
   accountDropdownOpen: false,
   notifOpen: false,
@@ -100,6 +104,7 @@ const S = {
   instIconDataUrl: null,
   vsTab: 'general',
   vsContentSub: 'mods',
+  vsModSearch: '',
   vsContentCounts: {},
   vsGenericContent: [],
   vsSelectorSearch: '',
@@ -134,6 +139,7 @@ const S = {
   detailLoading: false,
   detailTab: 'description',
   detailProject: null,
+  detailAuthor: '',
   detailVersions: [],
   detailTranslated: null,
   detailTranslating: false,
@@ -188,9 +194,11 @@ const S = {
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
-  quizCategory: '全部',
+  quizChoiceCat: '全部',
+  quizCodeCat: '全部',
   quizRealOnly: false,
   quizShuffle: false,
+  quizShuffleOrder: [],
   quizWrongOnly: false,
   quizIndex: 0,
   quizSelectedOpt: null,
@@ -227,20 +235,43 @@ const S = {
   filteredQuizChoices() {
     if (!this.quizBank) return [];
     const wrong = this.quizProgress?.wrong_ids || [];
+    const isReal = (q) => q.id?.startsWith('real') || (String(q.source || '').includes('真题') && !String(q.source || '').includes('非真题'));
     return this.quizBank.choices.filter((q) => {
-      if (this.quizRealOnly && !q.id?.startsWith('real') && !String(q.source || '').includes('真题')) return false;
+      if (this.quizRealOnly && !isReal(q)) return false;
       if (this.quizWrongOnly && !wrong.includes(q.id)) return false;
-      return !this.quizCategory || this.quizCategory.startsWith('全部') || q.category === this.quizCategory;
+      return !this.quizChoiceCat || this.quizChoiceCat.startsWith('全部') || q.category === this.quizChoiceCat;
     });
+  },
+  rebuildQuizShuffle(len) {
+    const arr = Array.from({ length: len }, (_, i) => i);
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [arr[i], arr[j]] = [arr[j], arr[i]];
+    }
+    this.quizShuffleOrder = arr;
+  },
+  currentChoiceQuestion(filtered) {
+    if (!filtered || !filtered.length) return null;
+    if (this.quizShuffle) {
+      if (this.quizShuffleOrder.length !== filtered.length) this.rebuildQuizShuffle(filtered.length);
+      return filtered[this.quizShuffleOrder[this.quizIndex % filtered.length]] || filtered[0];
+    }
+    return filtered[this.quizIndex % filtered.length];
   },
   filteredQuizCodes() {
     if (!this.quizBank) return [];
+    const isReal = (q) => q.id?.startsWith('real') || (String(q.source || '').includes('真题') && !String(q.source || '').includes('非真题'));
     return this.quizBank.codes.filter((q) => {
-      if (this.quizRealOnly && !q.id?.startsWith('real') && !String(q.source || '').includes('真题')) return false;
-      return !this.quizCategory || this.quizCategory.startsWith('全部') || q.category === this.quizCategory;
+      if (this.quizRealOnly && !isReal(q)) return false;
+      return !this.quizCodeCat || this.quizCodeCat.startsWith('全部') || q.category === this.quizCodeCat;
     });
   },
 };
+
+let resSeq = 0;
+let detailSeq = 0;
+let crashSeq = 0;
+let seedSeq = 0;
 
 // Guard so background data refreshes NEVER stomp an in-flight 260ms page transition!
 let pageAnimUntil = 0;
@@ -492,12 +523,15 @@ function openGlassDd(ddEl) {
   menuEl.style.left = `${left}px`;
 
   const estH = Math.min(290, opts.length * 35 + 14);
-  const spaceBelow = window.innerHeight - rect.bottom - 10;
-  const openUp = spaceBelow < estH && rect.top > estH + 20;
+  const spaceBelow = window.innerHeight - rect.bottom - 12;
+  const spaceAbove = rect.top - 12;
+  const openUp = spaceBelow < estH && spaceAbove > spaceBelow;
   if (openUp) {
     menuEl.style.bottom = `${Math.round(window.innerHeight - rect.top + 6)}px`;
+    menuEl.style.maxHeight = `${Math.max(120, Math.min(290, Math.floor(spaceAbove - 8)))}px`;
   } else {
     menuEl.style.top = `${Math.round(rect.bottom + 6)}px`;
+    menuEl.style.maxHeight = `${Math.max(120, Math.min(290, Math.floor(spaceBelow - 8)))}px`;
   }
 
   ddEl.classList.add('open');
@@ -655,11 +689,16 @@ function openPalette() {
   const pEl = document.getElementById('palette-overlay');
   pEl.className = 'overlay-layer top-align';
   pEl.innerHTML = `<div class="modal-card palette-card" data-stop-close>
-    <div class="row" style="gap:10px">
-      <span style="color:var(--accent);display:flex">${icon('search', 16)}</span>
-      <input id="palette-input" class="glass-input flex-1" placeholder="输入命令、实例名或页面（↑/↓ 选择，Enter 执行，Esc 关闭）" value="" />
+    <div class="palette-head">
+      <span style="color:var(--accent);display:flex">${icon('search', 17)}</span>
+      <input id="palette-input" placeholder="搜索命令、页面或实例名…" value="" />
+      <span class="badge-neutral">Esc</span>
     </div>
     <div class="palette-list" id="palette-list-slot">${renderPaletteRowsHtml()}</div>
+    <div class="palette-foot">
+      <span>↑ / ↓ 选择命令 · Enter 立即执行</span>
+      <span class="mono">Ctrl+K</span>
+    </div>
   </div>`;
   playPopupIn(pEl, pEl.firstElementChild, 'palette');
   requestAnimationFrame(() => document.getElementById('palette-input')?.focus());
@@ -676,7 +715,10 @@ function closePalette() {
 
 function updatePaletteListOnly() {
   const slot = document.getElementById('palette-list-slot');
-  if (slot) slot.innerHTML = renderPaletteRowsHtml();
+  if (slot) {
+    slot.innerHTML = renderPaletteRowsHtml();
+    slot.querySelector('.palette-row.selected')?.scrollIntoView({ block: 'nearest' });
+  }
 }
 
 function openNotifs() {
@@ -684,11 +726,14 @@ function openNotifs() {
   S.unreadNotifs = false;
   renderTopbar();
   const nEl = document.getElementById('notif-overlay');
+  const bellRect = document.querySelector('[data-act="toggle-notifs"]')?.getBoundingClientRect();
+  const rightPad = bellRect ? Math.max(14, Math.round(window.innerWidth - bellRect.right - 24)) : 18;
   nEl.className = 'overlay-layer notif-align';
+  nEl.style.paddingRight = `${rightPad}px`;
   nEl.innerHTML = `<div class="modal-card col" style="width:360px;padding:14px;gap:8px" data-stop-close>
-    <div class="row-between"><b>通知中心</b><button class="btn-ghost" style="padding:4px 10px;font-size:11.5px" data-act="toggle-notifs">关闭</button></div>
+    <div class="row-between"><b>通知中心</b><button class="btn-ghost btn-sm" data-act="toggle-notifs">关闭</button></div>
     <div class="col" style="gap:6px;max-height:360px;overflow-y:auto">
-      ${S.notifications.map((n) => `<div class="glass-card-sm" style="padding:9px 11px;font-size:12px;color:var(--t2)">${esc(n)}</div>`).join('')}
+      ${S.notifications.map((n) => `<div class="inset-card" style="padding:9px 11px;font-size:12px;color:var(--t2);line-height:1.45">${esc(n)}</div>`).join('')}
     </div>
   </div>`;
   playPopupIn(nEl, nEl.firstElementChild, 'notif');
@@ -778,9 +823,12 @@ function renderModalBody(m) {
     if (curObj && S.wizardMc?.id !== curObj.id) S.wizardMc = curObj;
     const curMc = curObj?.id || '';
     const baseDir = S.cfg.game_path || '.minecraft';
-    const targetPreview = S.wizardDirMode === 1
-      ? `${baseDir}\\versions\\${S.wizardCustomName?.trim() || curMc || '<版本名>'}`
-      : baseDir;
+    const targetPreview = maskPath(
+      S.wizardDirMode === 1
+        ? `${baseDir}\\versions\\${S.wizardCustomName?.trim() || curMc || '<版本名>'}`
+        : baseDir,
+      S.cfg.privacy_mode
+    );
 
     return `<div class="col" style="gap:14px">
       <div class="row-between">
@@ -839,13 +887,13 @@ function renderModalBody(m) {
         </div>
       </div>
 
-      <!-- Mod Loader (6-seg pill) -->
+      <!-- Mod Loader (clean wrapping chip group with 2-axis spring thumb!) -->
       <div>
-        <div style="font-size:12.5px;font-weight:700;margin-bottom:6px">模组加载器</div>
-        <div class="seg-control" data-seg="wiz-loader" style="flex-wrap:wrap">
-          <div class="seg-thumb"></div>
+        <div style="font-size:12.5px;font-weight:700;margin-bottom:7px">模组加载器</div>
+        <div class="filter-chip-group" data-seg="wiz-loader">
+          <div class="seg-thumb chip-thumb"></div>
           ${[['vanilla', '原版'], ['fabric', 'Fabric'], ['forge', 'Forge'], ['neoforge', 'NeoForge'], ['quilt', 'Quilt'], ['optifine', 'OptiFine']].map(([k, l]) =>
-            `<button class="seg-btn ${S.wizardLoaderKind === k ? 'active' : ''}" data-act="wiz-loader-kind" data-val="${k}">${l}</button>`).join('')}
+            `<button class="filter-chip ${S.wizardLoaderKind === k ? 'active' : ''}" data-act="wiz-loader-kind" data-val="${k}">${l}</button>`).join('')}
         </div>
         ${S.wizardLoaderKind !== 'vanilla' ? `<div style="margin-top:8px">
           ${S.wizardLoaderLoading ? '<span style="font-size:12px;color:var(--t3)">正在获取加载器版本...</span>' : renderGlassDropdown({
@@ -870,26 +918,28 @@ function renderModalBody(m) {
 
   if (m.type === 'install-picker') {
     const valid = S.instances.filter((i) => !i.is_broken);
+    const isModpack = m.kind === 'modpack';
     return `<div class="col" style="gap:12px">
       <div class="row-between"><b style="font-size:16px">安装资源：${esc(trunc(m.title, 26))}</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
       <div style="font-size:12px;color:var(--t3)">文件：${esc(m.filename)}</div>
-      <div class="col" style="gap:6px;max-height:220px;overflow-y:auto">
-        ${valid.map((i) => `<button class="glass-card-sm row-between" style="padding:9px 12px;cursor:pointer;${m.instanceId === i.id ? 'background:var(--accent-soft);border-color:var(--accent-border)' : ''}" data-act="picker-sel-inst" data-id="${esc(i.id)}">
-          <b style="color:${m.instanceId === i.id ? 'var(--accent)' : 'var(--t1)'}">${esc(i.id)}</b>
-          <span class="badge-neutral">${esc(i.loader)} · ${esc(i.mc_version)}</span>
-        </button>`).join('')}
-      </div>
-      ${(m.deps || []).length ? `<div class="row-between"><span style="font-size:12.5px">自动下载 ${m.deps.length} 个必需前置依赖</span><button class="ios-switch ${m.downloadDeps ? 'on' : ''}" data-act="picker-toggle-deps"></button></div>` : ''}
+      ${isModpack ? `<div class="inset-card" style="padding:10px 12px;font-size:12px;color:var(--t2)">点击「导入为新实例」将自动下载 .mrpack 并创建独立整合包实例与对应加载器。</div>` : `
+        <div class="col" style="gap:6px;max-height:220px;overflow-y:auto">
+          ${valid.length ? valid.map((i) => `<button class="java-row-card ${m.instanceId === i.id ? 'active' : ''}" data-act="picker-sel-inst" data-id="${esc(i.id)}">
+            <b style="color:${m.instanceId === i.id ? 'var(--accent)' : 'var(--t1)'}">${esc(i.id)}</b>
+            <span class="badge-neutral">${esc(i.loader)} · ${esc(i.mc_version)}</span>
+          </button>`).join('') : '<div class="inset-card" style="padding:14px;font-size:12px;color:var(--t3)">暂无可用本地实例，可选择仅下载文件或先在下载页创建实例。</div>'}
+        </div>`}
+      ${!isModpack && (m.deps || []).length ? `<div class="row-between"><span style="font-size:12.5px">自动下载 ${m.deps.length} 个必需前置依赖</span><button class="ios-switch ${m.downloadDeps ? 'on' : ''}" data-act="picker-toggle-deps"></button></div>` : ''}
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="confirm-mod-install" data-to-inst="0">仅下载文件</button>
-        <button class="btn-primary" data-act="confirm-mod-install" data-to-inst="1">安装到所选实例</button>
+        <button class="btn-primary" data-act="confirm-mod-install" data-to-inst="1" ${!isModpack && !valid.length ? 'disabled' : ''}>${isModpack ? '导入为新实例' : '安装到所选实例'}</button>
       </div>
     </div>`;
   }
 
   if (m.type === 'skin-upload') {
     return `<div class="col" style="gap:12px">
-      <b style="font-size:16px">确认将皮肤应用到当前账号？</b>
+      <div class="row-between"><b style="font-size:16px">确认将皮肤应用到当前账号？</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
       <div style="font-size:13px;color:var(--t2);line-height:1.6">皮肤：<b>${esc(m.skinName)}</b><br/>模型：<b>${S.cfg.skin_slim ? 'Slim 纤细手臂' : 'Classic 经典手臂'}</b><br/>微软正版账号将直接通过 Mojang Services API 实时上传同步。</div>
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="close-modal">取消</button>
@@ -900,7 +950,7 @@ function renderModalBody(m) {
 
   if (m.type === 'skin-del') {
     return `<div class="col" style="gap:12px">
-      <b style="font-size:16px">将本地皮肤移入回收站？</b>
+      <div class="row-between"><b style="font-size:16px">将本地皮肤移入回收站？</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
       <div style="font-size:12.5px;color:var(--t3);word-break:break-all">${esc(m.path)}</div>
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="close-modal">取消</button>
@@ -911,7 +961,7 @@ function renderModalBody(m) {
 
   if (m.type === 'clone') {
     return `<div class="col" style="gap:12px">
-      <b style="font-size:16px">克隆实例：${esc(m.srcId)}</b>
+      <div class="row-between"><b style="font-size:16px">克隆实例：${esc(m.srcId)}</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
       <input class="glass-input" value="${esc(m.newName || '')}" data-mbind="newName" placeholder="输入新实例名称" />
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="close-modal">取消</button>
@@ -922,7 +972,7 @@ function renderModalBody(m) {
 
   if (m.type === 'delete') {
     return `<div class="col" style="gap:12px">
-      <b style="font-size:16px;color:var(--danger)">永久删除实例「${esc(m.id)}」？</b>
+      <div class="row-between"><b style="font-size:16px;color:var(--danger)">永久删除实例「${esc(m.id)}」？</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
       <div style="font-size:12.5px;color:var(--t2)">该操作将删除此实例的独立版本文件夹及配置文件，请确保重要存档已备份。</div>
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="close-modal">取消</button>
@@ -933,8 +983,8 @@ function renderModalBody(m) {
 
   if (m.type === 'crash') {
     return `<div class="col" style="gap:12px">
-      <b style="font-size:17px;color:var(--danger)">游戏异常退出 (Exit Code ${m.code})</b>
-      <pre class="glass-card-sm mono" style="padding:12px;max-height:240px;overflow:auto;font-size:11.5px;white-space:pre-wrap">${esc(m.tail)}</pre>
+      <div class="row-between"><b style="font-size:17px;color:var(--danger)">游戏异常退出 (Exit Code ${m.code})</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
+      <pre class="inset-card mono" style="padding:12px;max-height:240px;overflow:auto;font-size:11.5px;white-space:pre-wrap;user-select:text">${esc(m.tail)}</pre>
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="close-modal">关闭</button>
         <button class="btn-primary" data-act="open-crash-lab">前往实验室离线诊断</button>
@@ -974,37 +1024,36 @@ async function navigate(page, record = true) {
 async function saveCfg() {
   applyTheme(S.cfg, S.osAccentHex);
   S.cfg = await invoke('save_config', { cfg: S.cfg });
-  if (S.page === 'version-settings') await syncInstanceProfile();
 }
 
-async function syncInstanceProfile() {
+async function saveInstanceProfileOnly() {
   const inst = S.selectedInstance();
   if (!inst) return;
   const p = {
     custom_icon_path: S.instProfile?.custom_icon_path || '',
     update_channel: S.instProfile?.update_channel || S.cfg.update_channel || 'release',
-    custom_window: true,
-    fullscreen: !!S.cfg.window_fullscreen,
-    maximize: !!S.cfg.window_maximize,
-    width: Number(S.cfg.window_width) || 854,
-    height: Number(S.cfg.window_height) || 480,
-    window_title: S.cfg.window_title || '',
-    custom_java: S.instProfile?.custom_java !== false && !!(S.cfg.java_path || '').trim(),
-    java_path: S.cfg.java_path || '',
-    custom_memory: S.instProfile?.custom_memory !== false,
-    max_ram_mb: Number(S.cfg.max_ram_mb) || 4096,
-    custom_jvm_args: !!(S.cfg.extra_jvm_args || '').trim(),
-    jvm_args: S.cfg.extra_jvm_args || '',
-    custom_env_vars: !!(S.cfg.env_vars || '').trim(),
-    env_vars: S.cfg.env_vars || '',
-    custom_hooks: !!((S.cfg.pre_launch_cmd || '').trim() || (S.cfg.post_exit_cmd || '').trim()),
-    pre_launch_cmd: S.cfg.pre_launch_cmd || '',
-    post_exit_cmd: S.cfg.post_exit_cmd || '',
-    hook_timeout_secs: Number(S.cfg.hook_timeout_secs) || 60,
-    extra_game_args: S.cfg.extra_game_args || '',
-    ignore_java_warning: !!S.cfg.ignore_java_warning,
-    skip_integrity_check: !!S.cfg.skip_integrity_check,
-    disable_mod_update_check: !!S.cfg.disable_mod_update_check,
+    custom_window: !!S.instProfile?.custom_window,
+    fullscreen: !!S.instProfile?.fullscreen,
+    maximize: !!S.instProfile?.maximize,
+    width: Number(S.instProfile?.width) || 854,
+    height: Number(S.instProfile?.height) || 480,
+    window_title: S.instProfile?.window_title || '',
+    custom_java: !!S.instProfile?.custom_java,
+    java_path: S.instProfile?.java_path || '',
+    custom_memory: !!S.instProfile?.custom_memory,
+    max_ram_mb: Math.max(512, Number(S.instProfile?.max_ram_mb) || Number(S.cfg.max_ram_mb) || 4096),
+    custom_jvm_args: !!(S.instProfile?.jvm_args || '').trim(),
+    jvm_args: S.instProfile?.jvm_args || '',
+    custom_env_vars: !!(S.instProfile?.env_vars || '').trim(),
+    env_vars: S.instProfile?.env_vars || '',
+    custom_hooks: !!((S.instProfile?.pre_launch_cmd || '').trim() || (S.instProfile?.post_exit_cmd || '').trim()),
+    pre_launch_cmd: S.instProfile?.pre_launch_cmd || '',
+    post_exit_cmd: S.instProfile?.post_exit_cmd || '',
+    hook_timeout_secs: Math.max(10, Number(S.instProfile?.hook_timeout_secs) || 60),
+    extra_game_args: S.instProfile?.extra_game_args || '',
+    ignore_java_warning: !!S.instProfile?.ignore_java_warning,
+    skip_integrity_check: !!S.instProfile?.skip_integrity_check,
+    disable_mod_update_check: !!S.instProfile?.disable_mod_update_check,
   };
   S.instProfile = p;
   await invoke('save_instance_profile', { instanceId: inst.id, profile: p }).catch(() => {});
@@ -1069,7 +1118,9 @@ async function refreshLocal() {
     S.wallpaperDataUrl = env.wallpaper_data_url;
     applyWallpaperUrl(S.wallpaperDataUrl);
     if (S.selectedSkinIdx >= S.skins.length) S.selectedSkinIdx = 0;
-    if (S.skins[S.selectedSkinIdx]) S.cfg.skin_slim = !!S.skins[S.selectedSkinIdx].default_slim;
+    if (S.skins.length && !S.cfg.active_skin_name && S.skins[S.selectedSkinIdx]) {
+      S.cfg.skin_slim = !!S.skins[S.selectedSkinIdx].default_slim;
+    }
     const validCount = S.instances.filter((i) => !i.is_broken).length;
     S.statusText = `已就绪 · ${validCount} 个本地实例`;
     afterPageAnim(() => renderAll(false));
@@ -1079,6 +1130,7 @@ async function refreshLocal() {
 }
 
 async function searchResources(animateResults = true) {
+  const seq = ++resSeq;
   S.modrinthLoading = true;
   if (S.page === 'resources') {
     const slot = document.getElementById('res-results-slot');
@@ -1112,13 +1164,16 @@ async function searchResources(animateResults = true) {
       : Promise.resolve(null);
 
     const [res, newestRes] = await Promise.all([primaryReq, newestReq]);
+    if (seq !== resSeq) return;
     S.modrinthHits = res.hits || [];
     S.modrinthTotalHits = res.total_hits || 0;
     S.modrinthSourceLabel = res.source_label || 'Modrinth';
     if (newestRes) S.modrinthNewestHits = newestRes.hits || [];
   } catch (e) {
+    if (seq !== resSeq) return;
     toast('error', '资源加载失败', String(e));
   } finally {
+    if (seq !== resSeq) return;
     S.modrinthLoading = false;
     if (S.page === 'resources') {
       afterPageAnim(() => {
@@ -1136,20 +1191,25 @@ async function searchResources(animateResults = true) {
   }
 }
 
-async function openResourceDetail(pid) {
+async function openResourceDetail(pid, author = '') {
+  const seq = ++detailSeq;
   S.detailLoading = true;
   S.detailTab = 'description';
   S.detailTranslated = null;
   S.detailProject = null;
+  S.detailAuthor = author || '';
   S.detailVersions = [];
   await navigate('res-detail');
   try {
     const res = await invoke('get_resource_detail', { projectId: pid });
+    if (seq !== detailSeq) return;
     S.detailProject = res.project;
     S.detailVersions = res.versions || [];
   } catch (e) {
+    if (seq !== detailSeq) return;
     toast('error', '读取资源详情失败', String(e));
   } finally {
+    if (seq !== detailSeq) return;
     S.detailLoading = false;
     afterPageAnim(() => {
       if (S.page === 'res-detail') {
@@ -1338,7 +1398,9 @@ async function startExam() {
 
 // ── Global Delegated Click, Select, Input & Shortcut Handlers ────────────────
 document.addEventListener('dblclick', (ev) => {
-  if (ev.target?.closest?.('[data-tauri-drag-region]')) appWindow.toggleMaximize();
+  if (ev.target?.closest?.('[data-tauri-drag-region]') && !ev.target?.closest?.('button, input, a, .history-pill')) {
+    appWindow.toggleMaximize();
+  }
 });
 
 document.addEventListener('click', async (ev) => {
@@ -1459,6 +1521,8 @@ document.addEventListener('click', async (ev) => {
             }
           }
         }
+        const cap = document.getElementById('home-capsule-slot');
+        if (cap) cap.innerHTML = renderHomeFloatCapsule(S);
         renderRightDrawer(false);
       };
       if (wasVisible) {
@@ -1477,17 +1541,24 @@ document.addEventListener('click', async (ev) => {
       saveCfg();
       const slot = document.getElementById('home-content-slot');
       if (slot) slot.innerHTML = renderHomeInner(S);
+      const cap = document.getElementById('home-capsule-slot');
+      if (cap) cap.innerHTML = renderHomeFloatCapsule(S);
       renderRightDrawer(false);
       break;
     }
     case 'move-widget': {
-      const i = Number(btn.dataset.idx), d = Number(btn.dataset.dir), j = i + d;
+      const i = Number(btn.dataset.idx), d = Number(btn.dataset.dir);
+      // Skip hidden widgets so ↑/↓ always swaps with the adjacent VISIBLE card!
+      let j = i + d;
+      while (j >= 0 && j < S.cfg.home_widgets.length && !S.cfg.home_widgets[j]?.visible) j += d;
       if (j >= 0 && j < S.cfg.home_widgets.length) {
         S.homeUndoStack.push(JSON.parse(JSON.stringify(S.cfg.home_widgets)));
         [S.cfg.home_widgets[i], S.cfg.home_widgets[j]] = [S.cfg.home_widgets[j], S.cfg.home_widgets[i]];
         saveCfg();
         const slot = document.getElementById('home-content-slot');
         if (slot) slot.innerHTML = renderHomeInner(S);
+        const cap = document.getElementById('home-capsule-slot');
+        if (cap) cap.innerHTML = renderHomeFloatCapsule(S);
         renderRightDrawer(false);
       }
       break;
@@ -1498,6 +1569,8 @@ document.addEventListener('click', async (ev) => {
         saveCfg();
         const slot = document.getElementById('home-content-slot');
         if (slot) slot.innerHTML = renderHomeInner(S);
+        const cap = document.getElementById('home-capsule-slot');
+        if (cap) cap.innerHTML = renderHomeFloatCapsule(S);
         renderRightDrawer(false);
       }
       break;
@@ -1507,9 +1580,12 @@ document.addEventListener('click', async (ev) => {
         w.span = (w.key === 'pinned' || w.key === 'launch') ? 2 : 1;
       });
       S.cfg.home_compact = false;
+      S.homeUndoStack = [];
       saveCfg();
       const homeSlot = document.getElementById('home-content-slot');
       if (homeSlot) playContentCrossfade(homeSlot, renderHomeInner(S), { offsetY: 12, fromScale: 0.97 });
+      const capSlot = document.getElementById('home-capsule-slot');
+      if (capSlot) capSlot.innerHTML = renderHomeFloatCapsule(S);
       renderRightDrawer(false);
       break;
 
@@ -1594,6 +1670,10 @@ document.addEventListener('click', async (ev) => {
       S.pingingServer = true; renderRightDrawer(false);
       S.serverStatus = await invoke('ping_server', { address: S.cfg.server_address || '' });
       S.pingingServer = false; renderRightDrawer(false);
+      if (S.page === 'home' && !S.cfg.home_minimal) {
+        const slot = document.getElementById('home-content-slot');
+        if (slot) slot.innerHTML = renderHomeInner(S);
+      }
       break;
     case 'refresh-local': await refreshLocal(); break;
     case 'select-inst-back':
@@ -1668,6 +1748,10 @@ document.addEventListener('click', async (ev) => {
           }
           if (S.wizardLoaderKind !== 'vanilla') fetchWizardLoaders(found.id, S.wizardLoaderKind);
         }
+      } else if (key === 'detailLoaderFilter') {
+        S.detailLoaderFilter = val;
+        const slot = document.getElementById('detail-tab-slot');
+        if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
       } else if (key === 'wizLoaderVer') {
         S.wizardLoaderSelected = val;
       }
@@ -1819,7 +1903,7 @@ document.addEventListener('click', async (ev) => {
       if (S.resourceQuery?.trim()) S.resourceExpandedAll = true;
       searchResources(true);
       break;
-    case 'open-res-detail': openResourceDetail(id); break;
+    case 'open-res-detail': openResourceDetail(id, btn.dataset.author || ''); break;
     case 'detail-tab': {
       if (S.detailTab === val) break;
       S.detailTab = val;
@@ -1866,15 +1950,16 @@ document.addEventListener('click', async (ev) => {
     }
     case 'open-install-picker': {
       const ver = S.detailVersions[Number(btn.dataset.verIdx)];
-      if (!ver || !ver.primary_url) return toast('warn', '该版本缺少可下载文件');
+      const dlUrl = ver?.primary_file_url || ver?.primary_url || '';
+      if (!ver || !dlUrl) return toast('warn', '该版本缺少可下载文件');
       openModal({
         type: 'install-picker',
         title: S.detailProject?.title || ver.name,
-        fileUrl: ver.primary_url,
+        fileUrl: dlUrl,
         filename: ver.primary_filename || 'mod.jar',
         kind: S.resourceKind,
         deps: ver.required_dep_ids || [],
-        instanceId: S.cfg.selected_version || S.instances[0]?.id || '',
+        instanceId: S.cfg.selected_version || S.instances.find((i) => !i.is_broken)?.id || '',
         downloadDeps: true,
       });
       break;
@@ -1890,25 +1975,10 @@ document.addEventListener('click', async (ev) => {
       const m = S.modal; closeModal();
       if (!m) break;
       const toInst = btn.dataset.toInst === '1';
-      const dlId = S.nextDlId++;
-      S.downloadTasks.unshift({ id: dlId, title: m.title, subtitle: m.filename, progress: 0.35, statusLabel: '下载中', detail: '正在连接镜像源...', done: false, failed: false });
-      renderTopbar();
-      toast('info', `开始下载 ${m.title}`, m.filename);
-      try {
-        const resPath = await invoke('install_resource_file', {
-          fileUrl: m.fileUrl, filename: m.filename, kind: m.kind,
-          instanceId: m.instanceId, toInstance: toInst, requiredDepIds: m.deps, downloadDeps: m.downloadDeps,
-        });
-        const task = S.downloadTasks.find((t) => t.id === dlId);
-        if (task) { task.done = true; task.progress = 1; task.statusLabel = '已完成'; task.detail = resPath; }
-        toast('success', `已安装 ${m.title}`, resPath);
-        await refreshLocal();
-      } catch (e) {
-        const task = S.downloadTasks.find((t) => t.id === dlId);
-        if (task) { task.done = true; task.failed = true; task.statusLabel = '失败'; task.detail = String(e); }
-        toast('error', '下载失败', String(e));
-      }
-      renderTopbar(); if (S.page === 'downloads') renderPage(false);
+      await runModDownloadTask({
+        title: m.title, filename: m.filename, fileUrl: m.fileUrl, kind: m.kind,
+        instanceId: m.instanceId, toInstance: toInst, requiredDepIds: m.deps, downloadDeps: m.downloadDeps,
+      });
       break;
     }
     case 'import-mrpack':
@@ -1938,6 +2008,10 @@ document.addEventListener('click', async (ev) => {
     case 'open-create-wizard':
       S.manifestKind = 'release';
       S.wizardCustomName = '';
+      S.wizardLoaderKind = 'vanilla';
+      S.wizardLoaderVersions = [];
+      S.wizardLoaderSelected = '';
+      S.wizardDirMode = S.cfg.version_isolation ? 1 : 0;
       if (S.manifestVersions.length) {
         S.wizardMc = S.manifestVersions.find((v) => (v.kind || v.type) === 'release') || S.manifestVersions[0];
       }
@@ -1946,7 +2020,6 @@ document.addEventListener('click', async (ev) => {
       break;
     case 'wiz-dir-mode':
       S.wizardDirMode = Number(val);
-      S.cfg.version_isolation = S.wizardDirMode === 1;
       updateModalBody();
       break;
     case 'wiz-mkind': {
@@ -1997,31 +2070,35 @@ document.addEventListener('click', async (ev) => {
       const ddLoaderVal = document.querySelector('.glass-dd[data-dd-id="wiz-loader-dd"]')?.dataset.ddVal;
       if (ddLoaderVal) S.wizardLoaderSelected = ddLoaderVal;
       if (!S.wizardMc) return toast('warn', '请先选择 Minecraft 版本');
-      S.installingVanilla = true; closeModal();
-      const dlId = S.nextDlId++;
-      S.downloadTasks.unshift({ id: dlId, title: `安装 ${S.wizardMc.id} (${S.wizardLoaderKind})`, subtitle: S.wizardLoaderSelected || 'Vanilla', progress: 0.3, statusLabel: '安装中', detail: '拉取核心 JSON / JAR / 库与资源索引...', done: false, failed: false });
-      renderTopbar();
-      toast('info', `开始安装 ${S.wizardMc.id}`, S.wizardLoaderKind.toUpperCase());
-      try {
-        const newId = await invoke('install_instance_cmd', { mv: S.wizardMc, kind: S.wizardLoaderKind, loaderVersion: S.wizardLoaderSelected, customName: S.wizardCustomName });
-        const t = S.downloadTasks.find((x) => x.id === dlId);
-        if (t) { t.done = true; t.progress = 1; t.statusLabel = '已完成'; t.detail = `实例 ${newId} 安装成功`; }
-        toast('success', '实例安装完成', newId);
-        await refreshLocal();
-      } catch (e) {
-        const t = S.downloadTasks.find((x) => x.id === dlId);
-        if (t) { t.done = true; t.failed = true; t.statusLabel = '失败'; t.detail = String(e); }
-        toast('error', '安装失败', String(e));
-      } finally {
-        S.installingVanilla = false; renderTopbar(); if (S.page === 'downloads' || S.page === 'loader-sel') renderPage(false);
+      if (S.wizardLoaderKind !== 'vanilla' && !S.wizardLoaderSelected) {
+        return toast('warn', `请等待或选择一个可用的 ${S.wizardLoaderKind.toUpperCase()} 版本`, '该 MC 版本若暂无构建请切回原版');
       }
+      if (S.modal?.type === 'create-wizard') {
+        const wantIso = S.wizardDirMode === 1;
+        if (S.cfg.version_isolation !== wantIso) { S.cfg.version_isolation = wantIso; saveCfg(); }
+      }
+      closeModal();
+      await runInstanceInstallTask({
+        mv: S.wizardMc,
+        kind: S.wizardLoaderKind,
+        loaderVersion: S.wizardLoaderSelected,
+        customName: S.wizardCustomName,
+      });
       break;
     }
     case 'clear-done-dls': S.downloadTasks = S.downloadTasks.filter((t) => !t.done); renderPage(false); break;
     case 'clear-all-dls': S.downloadTasks = []; renderTopbar(); renderPage(false); break;
-    case 'retry-failed-dls':
-      toast('info', '没有可重试的失败任务');
+    case 'retry-failed-dls': {
+      const failed = S.downloadTasks.filter((t) => t.failed && t.retryPayload);
+      if (!failed.length) { toast('info', '没有可重试的失败任务'); break; }
+      S.downloadTasks = S.downloadTasks.filter((t) => !t.failed);
+      renderPage(false);
+      for (const f of failed) {
+        if (f.retryType === 'mod') runModDownloadTask(f.retryPayload);
+        else if (f.retryType === 'instance') runInstanceInstallTask(f.retryPayload);
+      }
       break;
+    }
     case 'create-shortcut':
       try { const p = await invoke('create_desktop_shortcut_cmd', { instanceId: id }); toast('success', '已创建桌面快捷方式', p); }
       catch (e) { toast('error', '创建失败', String(e)); }
@@ -2167,7 +2244,12 @@ document.addEventListener('click', async (ev) => {
     }
     case 'refresh-vs-content': loadVersionSettingsData(true); break;
     case 'toggle-content': await invoke('toggle_content_file', { path: btn.dataset.path }); loadVersionSettingsData(true); break;
-    case 'del-content': await invoke('delete_content_file', { path: btn.dataset.path }); toast('info', '已移入回收站'); loadVersionSettingsData(true); break;
+    case 'del-content':
+      await invoke('delete_content_file', { path: btn.dataset.path });
+      toast('info', '已移入回收站');
+      if (S.page === 'version-settings') loadVersionSettingsData(true);
+      else await refreshLocal();
+      break;
     case 'check-mod-updates': {
       const inst = S.selectedInstance(); if (!inst) break;
       S.modUpdating = true; renderPage(false);
@@ -2191,7 +2273,7 @@ document.addEventListener('click', async (ev) => {
         S.instProfile = S.instProfile || {};
         S.instProfile.custom_icon_path = p;
         S.instIconDataUrl = await invoke('read_wallpaper_data_url', { path: p }).catch(() => null);
-        await syncInstanceProfile();
+        await saveInstanceProfileOnly();
         toast('success', '已更新实例自定义图标');
         const slot = document.getElementById('vs-content-slot');
         if (slot) slot.innerHTML = renderVsTabBody(S);
@@ -2202,68 +2284,82 @@ document.addEventListener('click', async (ev) => {
       S.instProfile = S.instProfile || {};
       S.instProfile.custom_icon_path = '';
       S.instIconDataUrl = null;
-      await syncInstanceProfile();
+      await saveInstanceProfileOnly();
       toast('info', '已恢复默认实例图标');
       const slot = document.getElementById('vs-content-slot');
       if (slot) slot.innerHTML = renderVsTabBody(S);
       break;
     }
     case 'set-update-channel': {
-      if (S.cfg.update_channel === val && S.instProfile?.update_channel === val) break;
-      S.cfg.update_channel = val;
-      if (S.instProfile) S.instProfile.update_channel = val;
+      S.instProfile = S.instProfile || {};
+      if (S.instProfile.update_channel === val) break;
+      S.instProfile.update_channel = val;
       const grp = document.querySelector('[data-seg="vs-channel"]');
       if (grp) {
         grp.querySelectorAll('.filter-chip').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
         syncSegmentedThumbs(true, grp.parentElement);
       }
-      await saveCfg();
+      await saveInstanceProfileOnly();
       break;
     }
-    case 'toggle-vs-custom-java': {
+    case 'toggle-vs-prof': {
+      const k = btn.dataset.key;
       S.instProfile = S.instProfile || {};
-      S.instProfile.custom_java = S.instProfile.custom_java === false;
-      btn.classList.toggle('on', S.instProfile.custom_java);
+      S.instProfile[k] = !S.instProfile[k];
+      if (['fullscreen', 'maximize'].includes(k)) S.instProfile.custom_window = true;
+      btn.classList.toggle('on', !!S.instProfile[k]);
       const box = btn.querySelector('.ios-check-box');
-      if (box) box.innerHTML = S.instProfile.custom_java ? icon('check', 12) : '';
-      syncInstanceProfile();
+      if (box) box.innerHTML = S.instProfile[k] ? icon('check', 12) : '';
+      saveInstanceProfileOnly();
       break;
     }
-    case 'toggle-vs-custom-mem': {
-      S.instProfile = S.instProfile || {};
-      S.instProfile.custom_memory = S.instProfile.custom_memory === false;
-      btn.classList.toggle('on', S.instProfile.custom_memory);
-      const box = btn.querySelector('.ios-check-box');
-      if (box) box.innerHTML = S.instProfile.custom_memory ? icon('check', 12) : '';
-      syncInstanceProfile();
-      break;
-    }
-    case 'toggle-vs-fullscreen': toggleCfgBool('window_fullscreen', btn); break;
-    case 'toggle-vs-maximize': toggleCfgBool('window_maximize', btn); break;
-    case 'toggle-ignore-java': toggleCfgBool('ignore_java_warning', btn); break;
-    case 'toggle-skip-integrity': toggleCfgBool('skip_integrity_check', btn); break;
-    case 'toggle-disable-mod-upd': toggleCfgBool('disable_mod_update_check', btn); break;
     case 'select-java': {
-      S.cfg.java_path = btn.dataset.path;
-      await saveCfg();
-      const slot = document.getElementById('vs-content-slot');
-      if (slot) slot.innerHTML = renderVsTabBody(S);
+      if (S.page === 'version-settings') {
+        S.instProfile = S.instProfile || {};
+        S.instProfile.custom_java = true;
+        S.instProfile.java_path = btn.dataset.path;
+        await saveInstanceProfileOnly();
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) slot.innerHTML = renderVsTabBody(S);
+      } else {
+        S.cfg.java_path = btn.dataset.path;
+        await saveCfg();
+      }
       break;
     }
     case 'auto-match-java': {
       const req = S.selectedInstance()?.required_java || 21;
       const found = S.javas.find((j) => j.major === req) || S.javas.find((j) => j.major >= req) || S.javas[0];
       if (found) {
-        S.cfg.java_path = found.path; await saveCfg();
+        if (S.page === 'version-settings') {
+          S.instProfile = S.instProfile || {};
+          S.instProfile.custom_java = true;
+          S.instProfile.java_path = found.path;
+          await saveInstanceProfileOnly();
+          const slot = document.getElementById('vs-content-slot');
+          if (slot) slot.innerHTML = renderVsTabBody(S);
+        } else {
+          S.cfg.java_path = found.path;
+          await saveCfg();
+        }
         toast('success', `已匹配 Java ${found.major}`, found.path);
-        const slot = document.getElementById('vs-content-slot');
-        if (slot) slot.innerHTML = renderVsTabBody(S);
       } else toast('warn', `未找到 Java ${req}`, '请使用下方按钮下载 Adoptium JRE');
       break;
     }
     case 'browse-java': {
       const p = await invoke('pick_file_dialog', { title: '选择 javaw.exe', filter: 'Java (javaw.exe;java.exe)|javaw.exe;java.exe' });
-      if (p) { S.cfg.java_path = p; await saveCfg(); await refreshLocal(); }
+      if (p) {
+        if (S.page === 'version-settings') {
+          S.instProfile = S.instProfile || {};
+          S.instProfile.custom_java = true;
+          S.instProfile.java_path = p;
+          await saveInstanceProfileOnly();
+          const slot = document.getElementById('vs-content-slot');
+          if (slot) slot.innerHTML = renderVsTabBody(S);
+        } else {
+          S.cfg.java_path = p; await saveCfg(); await refreshLocal();
+        }
+      }
       break;
     }
     case 'install-adoptium': {
@@ -2279,13 +2375,16 @@ document.addEventListener('click', async (ev) => {
       S.adoptiumInstalling = null; renderPage(false); break;
     }
     case 'cycle-jvm-preset': {
-      const cur = (S.cfg.extra_jvm_args || '').trim();
-      S.cfg.extra_jvm_args = !cur ? '-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC'
+      S.instProfile = S.instProfile || {};
+      const cur = (S.instProfile.jvm_args || S.cfg.extra_jvm_args || '').trim();
+      const next = !cur ? '-XX:+UseG1GC -XX:+ParallelRefProcEnabled -XX:MaxGCPauseMillis=200 -XX:+UnlockExperimentalVMOptions -XX:+DisableExplicitGC'
         : cur.includes('UseG1GC') ? '-XX:+UseZGC -XX:+ZGenerational' : '';
-      await saveCfg();
-      const inp = document.querySelector('[data-bind="extra_jvm_args"]');
-      if (inp) inp.value = S.cfg.extra_jvm_args;
-      toast('info', '已切换 JVM 参数预设');
+      S.instProfile.jvm_args = next;
+      S.instProfile.custom_jvm_args = !!next;
+      await saveInstanceProfileOnly();
+      const inp = document.querySelector('[data-pbind="jvm_args"]');
+      if (inp) inp.value = next;
+      toast('info', '已切换当前实例 JVM 参数预设');
       break;
     }
     case 'upload-live-mclogs': uploadLiveLogs(); break;
@@ -2303,6 +2402,12 @@ document.addEventListener('click', async (ev) => {
       btn.textContent = `仅看错误/警告：${S.logErrorOnly ? '开' : '关'}`;
       const box = document.getElementById('live-log-box');
       if (box) box.innerHTML = renderLaunchLogLines(S);
+      break;
+    }
+    case 'toggle-log-autoscroll': {
+      S.logAutoScroll = S.logAutoScroll === false;
+      btn.classList.toggle('active', S.logAutoScroll);
+      btn.textContent = `自动滚底：${S.logAutoScroll ? '开' : '关'}`;
       break;
     }
     case 'open-crash-lab':
@@ -2362,8 +2467,14 @@ document.addEventListener('click', async (ev) => {
       S.crashReport = await invoke('analyze_crash_cmd', { raw: S.crashInput }); renderPage(false); break;
     case 'lab-clear-crash': S.crashInput = ''; S.crashReport = null; renderPage(false); break;
     case 'lab-jvm-mode': S.labUseAikar = val === 'aikar'; S.labUseZgc = val === 'zgc'; renderPage(false); break;
+    case 'lab-grad-preset':
+      S.gradStart = btn.dataset.start || '#10B981';
+      S.gradEnd = btn.dataset.end || '#3B82F6';
+      renderPage(false);
+      break;
     case 'apply-lab-jvm': S.cfg.extra_jvm_args = btn.dataset.text; await saveCfg(); toast('success', '已写入全局 JVM 参数'); break;
     case 'lab-text-clear': S.textEncIn = ''; S.textEncOut = ''; renderPage(false); break;
+    case 'lab-text-swap': S.textEncIn = S.textEncOut || ''; S.textEncOut = ''; renderPage(false); break;
     case 'lab-text-op': {
       const src = S.textEncIn || '';
       try {
@@ -2389,7 +2500,10 @@ document.addEventListener('click', async (ev) => {
       catch (e) { toast('error', '安装失败', String(e)); }
       break;
     case 'ai-update-all':
-      for (const t of S.aiTools) { if (t.installed && t.latest_version && t.latest_version !== t.local_version) invoke('install_ai_tool_cmd', { key: t.key }).catch(() => {}); }
+      for (const t of S.aiTools) {
+        const curVer = t.version || t.local_version;
+        if (t.installed && t.latest_version && t.latest_version !== curVer) invoke('install_ai_tool_cmd', { key: t.key }).catch(() => {});
+      }
       toast('info', '已触发可更新工具升级'); break;
     case 'ai-create-shortcuts':
       try { const n = await invoke('create_ai_shortcuts_cmd'); toast('success', `已生成 ${n} 个桌面快捷方式`); }
@@ -2397,16 +2511,34 @@ document.addEventListener('click', async (ev) => {
       break;
 
     // ── NCRE Quiz Actions ──────────────────────────────────────────────────
-    case 'quiz-mode': S.quizMode = val; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShowRef = false; renderPage(false); break;
-    case 'quiz-cat': S.quizCategory = val; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
-    case 'quiz-toggle-shuffle': S.quizShuffle = !S.quizShuffle; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
-    case 'quiz-toggle-wrong': S.quizWrongOnly = !S.quizWrongOnly; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
-    case 'quiz-toggle-real': S.quizRealOnly = !S.quizRealOnly; S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
-    case 'quiz-restart': S.quizIndex = 0; S.quizSelectedOpt = null; renderPage(false); break;
+    case 'quiz-mode':
+      S.quizMode = val; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShowRef = false; S.quizPyResult = null;
+      if (val === 'code') {
+        const cs = S.filteredQuizCodes();
+        if (cs.length) S.quizCodeInput = cs[0].template || '';
+      }
+      renderPage(false); break;
+    case 'quiz-cat': S.quizChoiceCat = val; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShuffleOrder = []; renderPage(false); break;
+    case 'quiz-code-cat': {
+      S.quizCodeCat = val; S.quizIndex = 0; S.quizPyResult = null; S.quizShowRef = false;
+      const cs = S.filteredQuizCodes();
+      S.quizCodeInput = cs.length ? (cs[0].template || '') : '';
+      renderPage(false); break;
+    }
+    case 'quiz-toggle-shuffle':
+      S.quizShuffle = !S.quizShuffle; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShuffleOrder = [];
+      if (S.quizShuffle) S.rebuildQuizShuffle(S.filteredQuizChoices().length);
+      renderPage(false); break;
+    case 'quiz-toggle-wrong': S.quizWrongOnly = !S.quizWrongOnly; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShuffleOrder = []; renderPage(false); break;
+    case 'quiz-toggle-real': S.quizRealOnly = !S.quizRealOnly; S.quizIndex = 0; S.quizSelectedOpt = null; S.quizShuffleOrder = []; renderPage(false); break;
+    case 'quiz-restart':
+      S.quizIndex = 0; S.quizSelectedOpt = null;
+      if (S.quizShuffle) S.rebuildQuizShuffle(S.filteredQuizChoices().length);
+      renderPage(false); break;
     case 'quiz-pick-opt': {
       if (S.quizSelectedOpt) break;
       const list = S.filteredQuizChoices();
-      const q = list[S.quizShuffle ? ((S.quizIndex * 37 + 13) % list.length) : (S.quizIndex % list.length)];
+      const q = S.currentChoiceQuestion(list);
       if (q) {
         S.quizSelectedOpt = val;
         const ok = val === (q.answer || '').toUpperCase();
@@ -2427,13 +2559,13 @@ document.addEventListener('click', async (ev) => {
     case 'quiz-master': S.quizProgress = await invoke('toggle_code_mastered_cmd', { questionId: id }); renderPage(false); break;
     case 'quiz-run-py': {
       const cs = S.filteredQuizCodes();
-      const expected = cs.length ? (cs[S.quizIndex % cs.length].expected_output || '') : '';
+      const curQ = cs.length ? cs[S.quizIndex % cs.length] : null;
+      const expected = curQ ? (curQ.expected_output || curQ.expectedOutput || '') : '';
       S.quizPyRunning = true; renderPage(false);
       S.quizPyResult = await invoke('run_python_code_cmd', { code: S.quizCodeInput, stdinText: S.quizStdinInput, expectedOutput: expected });
       S.quizPyRunning = false;
-      if (S.quizPyResult?.matched_expected === true && cs.length) {
-        const cid = cs[S.quizIndex % cs.length].id;
-        if (!(S.quizProgress?.mastered_code_ids || []).includes(cid)) S.quizProgress = await invoke('toggle_code_mastered_cmd', { questionId: cid });
+      if (S.quizPyResult?.matched_expected === true && curQ) {
+        if (!(S.quizProgress?.mastered_code_ids || []).includes(curQ.id)) S.quizProgress = await invoke('toggle_code_mastered_cmd', { questionId: curQ.id });
       }
       renderPage(false); break;
     }
@@ -2516,7 +2648,7 @@ document.addEventListener('click', async (ev) => {
         }
       });
       break;
-    case 'reset-modrinth-url': S.cfg.modrinth_api_url = 'https://api.modrinth.com/v2'; S.cfg.prefer_mcim_mirror = true; await saveCfg(); toast('success', '已恢复默认镜像'); renderPage(false); break;
+    case 'reset-modrinth-url': S.cfg.modrinth_api_url = ''; S.cfg.prefer_mcim_mirror = true; await saveCfg(); toast('success', '已恢复自动镜像路由'); renderPage(false); break;
     case 'toggle-auto-ram': toggleCfgBool('auto_memory', btn); break;
     case 'toggle-zgc': toggleCfgBool('use_generational_zgc', btn); break;
     case 'set-vis': {
@@ -2566,6 +2698,106 @@ document.getElementById('drawer-edge-strip')?.addEventListener('click', () => {
   if (!S.rightDrawerOpen) toggleRightDrawer();
 });
 
+// Helper: Reusable Mod & Instance Download Tasks (supports Retry!)
+async function runModDownloadTask(payload) {
+  const dlId = S.nextDlId++;
+  S.downloadTasks.unshift({
+    id: dlId, title: payload.title, subtitle: payload.filename, progress: 0.35,
+    statusLabel: '下载中', detail: '正在连接镜像源...', done: false, failed: false,
+    retryType: 'mod', retryPayload: payload,
+  });
+  renderTopbar();
+  toast('info', `开始下载 ${payload.title}`, payload.filename);
+  try {
+    const resPath = await invoke('install_resource_file', payload);
+    const task = S.downloadTasks.find((t) => t.id === dlId);
+    if (task) { task.done = true; task.progress = 1; task.statusLabel = '已完成'; task.detail = resPath; }
+    toast('success', `已安装 ${payload.title}`, resPath);
+    await refreshLocal();
+  } catch (e) {
+    const task = S.downloadTasks.find((t) => t.id === dlId);
+    if (task) { task.done = true; task.failed = true; task.statusLabel = '失败'; task.detail = String(e); }
+    toast('error', '下载失败', String(e));
+  }
+  renderTopbar(); if (S.page === 'downloads') renderPage(false);
+}
+
+async function runInstanceInstallTask(payload) {
+  S.installingVanilla = true;
+  const dlId = S.nextDlId++;
+  S.downloadTasks.unshift({
+    id: dlId, title: `安装 ${payload.mv.id} (${payload.kind})`, subtitle: payload.loaderVersion || 'Vanilla',
+    progress: 0.18, statusLabel: '安装中', detail: '拉取核心 JSON / JAR / 库与资源索引...', done: false, failed: false,
+    retryType: 'instance', retryPayload: payload,
+  });
+  renderTopbar();
+  toast('info', `开始安装 ${payload.mv.id}`, payload.kind.toUpperCase());
+  try {
+    const newId = await invoke('install_instance_cmd', payload);
+    const t = S.downloadTasks.find((x) => x.id === dlId);
+    if (t) { t.done = true; t.progress = 1; t.statusLabel = '已完成'; t.detail = `实例 ${newId} 安装成功`; }
+    toast('success', '实例安装完成', newId);
+    await refreshLocal();
+  } catch (e) {
+    const t = S.downloadTasks.find((x) => x.id === dlId);
+    if (t) { t.done = true; t.failed = true; t.statusLabel = '失败'; t.detail = String(e); }
+    toast('error', '安装失败', String(e));
+  } finally {
+    S.installingVanilla = false; renderTopbar(); if (S.page === 'downloads' || S.page === 'loader-sel') renderPage(false);
+  }
+}
+
+function updateVsRamVisual(mb) {
+  const numInp = document.getElementById('vs-ram-num-input');
+  if (numInp && document.activeElement !== numInp) numInp.value = String(mb);
+  const gbEl = document.getElementById('vs-ram-alloc-gb');
+  if (gbEl) gbEl.textContent = `游戏分配 ${(mb / 1024).toFixed(1)} GB`;
+  const barEl = document.getElementById('vs-ram-alloc-bar');
+  if (barEl) {
+    const totalMb = Math.max(4096, S.totalRamMb || 16384);
+    const usedPct = Math.min(82, ((S.usedRamMb || 4096) / totalMb) * 100);
+    barEl.style.width = `${Math.min(100 - usedPct, (mb / totalMb) * 100).toFixed(1)}%`;
+  }
+}
+
+function syncGradPreviewInPlace() {
+  const css = `linear-gradient(${Math.round(S.gradAngle)}deg, ${S.gradStart}, ${S.gradEnd})`;
+  const xaml = `<LinearGradientBrush StartPoint="0,0" EndPoint="1,0"><GradientStop Color="${S.gradStart}" Offset="0"/><GradientStop Color="${S.gradEnd}" Offset="1"/></LinearGradientBrush>`;
+  const mini = `<gradient:${S.gradStart}:${S.gradEnd}>${S.gradText}</gradient>`;
+  const prev = document.getElementById('lab-grad-preview');
+  if (prev) { prev.textContent = S.gradText || 'Tsuru Launcher'; prev.style.background = css; prev.style.webkitBackgroundClip = 'text'; }
+  const ang = document.getElementById('lab-grad-angle-val');
+  if (ang) ang.textContent = `${Math.round(S.gradAngle)}°`;
+  const act = document.getElementById('lab-grad-actions');
+  if (act) {
+    const btns = act.querySelectorAll('button');
+    if (btns[0]) btns[0].dataset.text = mini;
+    if (btns[1]) btns[1].dataset.text = `background: ${css};`;
+    if (btns[2]) btns[2].dataset.text = xaml;
+  }
+}
+
+function syncColorPreviewInPlace(sourceEl = null) {
+  const rgb = parseHex(S.colorHex) || [16, 185, 129];
+  const [h, s, l] = rgbToHsl(...rgb);
+  const hexNorm = '#' + rgb.map((v) => v.toString(16).padStart(2, '0')).join('').toUpperCase();
+  const rgbStr = `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+  const hslStr = `hsl(${Math.round(h)}, ${Math.round(s)}%, ${Math.round(l)}%)`;
+  const sw = document.getElementById('lab-color-swatch');
+  if (sw) { sw.style.background = hexNorm; sw.style.boxShadow = `0 8px 24px ${hexNorm}55`; }
+  document.querySelectorAll('[data-bind="colorHex"]').forEach((inp) => { if (inp !== sourceEl) inp.value = hexNorm; });
+  const rEl = document.querySelector('[data-bind="colorR"]'); if (rEl && rEl !== sourceEl) rEl.value = String(rgb[0]);
+  const gEl = document.querySelector('[data-bind="colorG"]'); if (gEl && gEl !== sourceEl) gEl.value = String(rgb[1]);
+  const bEl = document.querySelector('[data-bind="colorB"]'); if (bEl && bEl !== sourceEl) bEl.value = String(rgb[2]);
+  const row = document.getElementById('lab-color-copy-row');
+  if (row) {
+    const bs = row.querySelectorAll('button');
+    if (bs[0]) { bs[0].dataset.text = hexNorm; bs[0].textContent = hexNorm; }
+    if (bs[1]) { bs[1].dataset.text = rgbStr; bs[1].textContent = rgbStr; }
+    if (bs[2]) { bs[2].dataset.text = hslStr; bs[2].textContent = hslStr; }
+  }
+}
+
 // Input & Live Slider Bindings
 document.addEventListener('input', async (ev) => {
   const el = ev.target;
@@ -2579,6 +2811,32 @@ document.addEventListener('input', async (ev) => {
   if (el.dataset.mbind && S.modal) { S.modal[el.dataset.mbind] = el.value; return; }
   if (el.dataset.examCode !== undefined && S.examPaper) { S.examPaper.code_answers[Number(el.dataset.examCode)] = el.value; return; }
 
+  // Per-instance Version Settings bindings (zero cross-instance pollution!)
+  if (el.dataset.pbind) {
+    const k = el.dataset.pbind;
+    const v = el.value;
+    S.instProfile = S.instProfile || {};
+    if (['width', 'height', 'hook_timeout_secs', 'max_ram_mb'].includes(k)) {
+      const n = Number(v) || 0;
+      S.instProfile[k] = n;
+      if (k === 'width' || k === 'height') S.instProfile.custom_window = true;
+      if (k === 'max_ram_mb') {
+        S.instProfile.custom_memory = true;
+        const sl = document.querySelector('[data-slider="vs_max_ram_mb"]');
+        if (sl && n >= 1024) { sl.value = String(n); updateSliderPct(sl); }
+        if (n >= 512) updateVsRamVisual(n);
+      }
+    } else {
+      S.instProfile[k] = v;
+      if (k === 'window_title') S.instProfile.custom_window = true;
+      if (k === 'java_path') S.instProfile.custom_java = !!v.trim();
+      if (k === 'jvm_args') S.instProfile.custom_jvm_args = !!v.trim();
+      if (k === 'env_vars') S.instProfile.custom_env_vars = !!v.trim();
+      if (k === 'pre_launch_cmd' || k === 'post_exit_cmd') S.instProfile.custom_hooks = true;
+    }
+    return;
+  }
+
   if (el.dataset.slider) {
     updateSliderPct(el);
     const k = el.dataset.slider;
@@ -2586,23 +2844,27 @@ document.addEventListener('input', async (ev) => {
     if (k === 'background_opacity_pct') { S.cfg.background_opacity = v / 100; applyTheme(S.cfg, S.osAccentHex); }
     else if (k === 'glass_transparency_pct') { S.cfg.glass_transparency = v / 100; applyTheme(S.cfg, S.osAccentHex); }
     else if (k === 'background_blur') { S.cfg.background_blur = v; applyTheme(S.cfg, S.osAccentHex); }
-    else if (k === 'max_ram_mb') {
-      S.cfg.max_ram_mb = v;
-      // Live-sync Version Settings 2-color RAM bar & numeric input box!
-      const numInp = document.getElementById('vs-ram-num-input');
-      if (numInp) numInp.value = String(v);
-      const gbEl = document.getElementById('vs-ram-alloc-gb');
-      if (gbEl) gbEl.textContent = `游戏分配 ${(v / 1024).toFixed(1)} GB`;
-      const barEl = document.getElementById('vs-ram-alloc-bar');
-      if (barEl) {
-        const totalMb = Math.max(4096, S.totalRamMb || 16384);
-        const usedPct = Math.min(82, ((S.usedRamMb || 4096) / totalMb) * 100);
-        barEl.style.width = `${Math.min(100 - usedPct, (v / totalMb) * 100).toFixed(1)}%`;
-      }
+    else if (k === 'max_ram_mb') { S.cfg.max_ram_mb = v; }
+    else if (k === 'vs_max_ram_mb') {
+      S.instProfile = S.instProfile || {};
+      S.instProfile.custom_memory = true;
+      S.instProfile.max_ram_mb = v;
+      updateVsRamVisual(v);
+      return;
     }
     else if (k === 'max_download_threads') { S.cfg.max_download_threads = v; }
-    else if (k === 'labRamMb') { S.labRamMb = v; renderPage(false); return; }
-    else if (k === 'gradAngle') { S.gradAngle = v; renderPage(false); return; }
+    else if (k === 'labRamMb') {
+      S.labRamMb = v;
+      const args = computeLabJvmArgs(S);
+      const rv = document.getElementById('lab-jvm-ram-val');
+      if (rv) rv.textContent = `${v} MB (${(v / 1024).toFixed(1)} GB)`;
+      const out = document.getElementById('lab-jvm-output');
+      if (out) out.textContent = args;
+      const cp = document.getElementById('lab-jvm-copy'); if (cp) cp.dataset.text = args;
+      const ap = document.getElementById('lab-jvm-apply'); if (ap) ap.dataset.text = args;
+      return;
+    }
+    else if (k === 'gradAngle') { S.gradAngle = v; syncGradPreviewInPlace(); return; }
     const labelSpan = el.parentElement?.querySelector('.mono');
     if (labelSpan && labelSpan.tagName !== 'INPUT') {
       labelSpan.textContent = k.endsWith('pct') ? `${v}%` : k === 'background_blur' ? `${v} px` : k === 'max_ram_mb' ? `${v} MB` : `${v} 线程`;
@@ -2615,16 +2877,28 @@ document.addEventListener('input', async (ev) => {
     const v = el.value;
     if (k in S.cfg) {
       S.cfg[k] = ['window_width', 'window_height', 'hook_timeout_secs', 'max_ram_mb'].includes(k) ? (Number(v) || 0) : v;
-      if (k === 'max_ram_mb') {
-        const sl = document.querySelector('[data-slider="max_ram_mb"]');
-        if (sl && Number(v) >= 1024) { sl.value = String(v); updateSliderPct(sl); }
+      if (k === 'custom_accent_hex') {
+        document.querySelectorAll('[data-bind="custom_accent_hex"]').forEach((inp) => {
+          if (inp !== el && (inp.type !== 'color' || parseHex(v))) inp.value = v;
+        });
       }
     } else if (k === 'colorR' || k === 'colorG' || k === 'colorB') {
       const rgb = parseHex(S.colorHex) || [16, 185, 129];
       const n = Math.max(0, Math.min(255, parseInt(v, 10) || 0));
       if (k === 'colorR') rgb[0] = n; else if (k === 'colorG') rgb[1] = n; else rgb[2] = n;
       S.colorHex = '#' + rgb.map((x) => x.toString(16).padStart(2, '0')).join('').toUpperCase();
-      renderPage(false);
+      syncColorPreviewInPlace(el);
+    } else if (k === 'colorHex') {
+      S.colorHex = v;
+      if (parseHex(v)) syncColorPreviewInPlace(el);
+    } else if (k === 'gradText' || k === 'gradStart' || k === 'gradEnd') {
+      S[k] = v;
+      if (k === 'gradStart' || k === 'gradEnd') {
+        document.querySelectorAll(`[data-bind="${k}"]`).forEach((inp) => {
+          if (inp !== el && (inp.type !== 'color' || parseHex(v))) inp.value = v;
+        });
+      }
+      syncGradPreviewInPlace();
     } else {
       S[k] = v;
       if (k === 'wizardCustomName') {
@@ -2646,28 +2920,46 @@ document.addEventListener('input', async (ev) => {
       } else if (k === 'vsSelectorSearch') {
         const ls = document.getElementById('vs-selector-list-slot');
         if (ls) ls.innerHTML = renderVersionSelectorList(S);
+      } else if (k === 'vsModSearch') {
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) {
+          const pos = el.selectionStart;
+          slot.innerHTML = renderVsTabBody(S);
+          const ref = document.querySelector('[data-bind="vsModSearch"]');
+          if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+        }
       } else if (k === 'logSearch') {
         const box = document.getElementById('live-log-box');
         if (box) box.innerHTML = renderLaunchLogLines(S);
       } else if (k === 'crashInput') {
-        S.crashReport = await invoke('analyze_crash_cmd', { raw: v });
-        const pos = el.selectionStart; renderPage(false);
-        const ref = document.querySelector('[data-bind="crashInput"]');
-        if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+        const seq = ++crashSeq;
+        const rep = await invoke('analyze_crash_cmd', { raw: v });
+        if (seq !== crashSeq) return;
+        S.crashReport = rep;
+        const slot = document.getElementById('lab-crash-result');
+        if (slot) slot.innerHTML = renderCrashResultsHtml(S);
       } else if (k === 'seedInput') {
-        S.computedUuid = await invoke('offline_uuid_cmd', { username: v || 'Player' });
-        const pos = el.selectionStart; renderPage(false);
-        const ref = document.querySelector('[data-bind="seedInput"]');
-        if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
-      } else if (['detailVerFilter', 'detailLoaderFilter', 'gradText', 'gradStart', 'gradEnd', 'colorHex'].includes(k)) {
-        const pos = el.selectionStart;
-        if (k === 'detailVerFilter' || k === 'detailLoaderFilter') {
-          const slot = document.getElementById('detail-tab-slot');
-          if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
-        } else {
-          renderPage(false);
+        const seq = ++seedSeq;
+        const trimmed = (v || '').trim();
+        let seedNum = '0';
+        if (/^-?\d+$/.test(trimmed)) seedNum = trimmed;
+        else if (trimmed.length > 0) {
+          let h = 0;
+          for (let i = 0; i < trimmed.length; i++) h = (Math.imul(31, h) + trimmed.charCodeAt(i)) | 0;
+          seedNum = String(h);
         }
-        const refocus = document.querySelector(`[data-bind="${k}"]`);
+        const snEl = document.getElementById('lab-seed-num'); if (snEl) snEl.textContent = seedNum;
+        const scEl = document.getElementById('lab-seed-num-copy'); if (scEl) scEl.dataset.text = seedNum;
+        const uuid = await invoke('offline_uuid_cmd', { username: v || 'Player' });
+        if (seq !== seedSeq) return;
+        S.computedUuid = uuid;
+        const uEl = document.getElementById('lab-seed-uuid'); if (uEl) uEl.textContent = uuid;
+        const ucEl = document.getElementById('lab-seed-uuid-copy'); if (ucEl) ucEl.dataset.text = uuid;
+      } else if (k === 'detailVerFilter') {
+        const pos = el.selectionStart;
+        const slot = document.getElementById('detail-tab-slot');
+        if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
+        const refocus = document.querySelector('[data-bind="detailVerFilter"]');
         if (refocus) { refocus.focus(); try { refocus.setSelectionRange(pos, pos); } catch (_) {} }
       } else if (k === 'resourceCatSearch') {
         const pos = el.selectionStart;
@@ -2679,32 +2971,23 @@ document.addEventListener('input', async (ev) => {
   }
 });
 
-// Select dropdowns & commit saves
+// Commit saves on change
 document.addEventListener('change', (ev) => {
   const el = ev.target;
-  if (el.dataset.select) {
-    const k = el.dataset.select;
-    if (k === 'resourceSource') { S.resourceSource = el.value; S.resourcePage = 0; searchResources(true); }
-    else if (k === 'resourceSort') { S.resourceSort = el.value; S.resourcePage = 0; searchResources(true); }
-    else if (k === 'resourcePageSize') { S.resourcePageSize = Number(el.value); S.resourcePage = 0; searchResources(true); }
-    else if (k === 'labCategory') {
-      S.labCategory = el.value;
-      const gs = document.getElementById('lab-grid-slot');
-      if (gs) { playContentCrossfade(gs, renderLabGridCards(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 }); }
-    } else if (k === 'labFavOnly') {
-      S.labFavOnly = el.value === '1';
-      const gs = document.getElementById('lab-grid-slot');
-      if (gs) { playContentCrossfade(gs, renderLabGridCards(S), { offsetY: 10, fromScale: 0.985, enterMs: 220, leaveMs: 120 }); }
+  if (el.dataset.pbind) {
+    if (el.dataset.pbind === 'max_ram_mb') {
+      const maxS = Math.max(8192, Math.min(32768, S.totalRamMb || 16384));
+      const clamped = Math.max(1024, Math.min(maxS, Number(el.value) || 4096));
+      S.instProfile.max_ram_mb = clamped;
+      el.value = String(clamped);
+      const sl = document.querySelector('[data-slider="vs_max_ram_mb"]');
+      if (sl) { sl.value = String(clamped); updateSliderPct(sl); }
+      updateVsRamVisual(clamped);
     }
+    saveInstanceProfileOnly();
     return;
   }
-  if (el.id === 'wiz-mc-select') {
-    const found = S.manifestVersions.find((v) => v.id === el.value);
-    if (found) {
-      S.wizardMc = found;
-      if (S.wizardLoaderKind !== 'vanilla') fetchWizardLoaders(found.id, S.wizardLoaderKind);
-    }
-  }
+  if (el.dataset.slider === 'vs_max_ram_mb') { saveInstanceProfileOnly(); return; }
   if (el.dataset.slider && ['background_opacity_pct', 'glass_transparency_pct', 'background_blur', 'max_ram_mb', 'max_download_threads'].includes(el.dataset.slider)) {
     saveCfg();
   }
@@ -2730,16 +3013,17 @@ document.addEventListener('keydown', (ev) => {
     if (ev.key === 'ArrowUp' && len) { ev.preventDefault(); S.paletteIdx = (S.paletteIdx - 1 + len) % len; updatePaletteListOnly(); return; }
     if (ev.key === 'Enter' && len) { ev.preventDefault(); const it = buildPaletteItems()[S.paletteIdx]; closePalette(); if (it) it.run(); return; }
   }
+  const inEditable = ev.target && (ev.target.tagName === 'INPUT' || ev.target.tagName === 'TEXTAREA' || ev.target.isContentEditable);
   if (ev.ctrlKey && !ev.altKey) {
     const k = ev.key.toLowerCase();
     if (k === 'k') { ev.preventDefault(); S.paletteOpen ? closePalette() : openPalette(); return; }
-    if (k === 'b') { ev.preventDefault(); toggleRightDrawer(); return; }
+    if (k === 'b' && !inEditable && !S.modal) { ev.preventDefault(); toggleRightDrawer(); return; }
     const numMap = { '1': 'home', '2': 'resources', '3': 'download', '4': 'skin', '5': 'lab', '6': 'settings' };
-    if (numMap[k]) { ev.preventDefault(); navigate(numMap[k]); return; }
+    if (numMap[k] && !inEditable && !S.modal) { ev.preventDefault(); navigate(numMap[k]); return; }
   }
-  if (ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); if (S.navCursor > 0) { S.navCursor--; navigate(S.navHistory[S.navCursor], false); } return; }
-  if (ev.altKey && ev.key === 'ArrowRight') { ev.preventDefault(); if (S.navCursor + 1 < S.navHistory.length) { S.navCursor++; navigate(S.navHistory[S.navCursor], false); } return; }
-  if (ev.key === 'F12') { ev.preventDefault(); navigate('settings'); return; }
+  if (!inEditable && !S.modal && ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); if (S.navCursor > 0) { S.navCursor--; navigate(S.navHistory[S.navCursor], false); } return; }
+  if (!inEditable && !S.modal && ev.altKey && ev.key === 'ArrowRight') { ev.preventDefault(); if (S.navCursor + 1 < S.navHistory.length) { S.navCursor++; navigate(S.navHistory[S.navCursor], false); } return; }
+  if (ev.key === 'F12' && !S.modal) { ev.preventDefault(); navigate('settings'); return; }
   if (ev.key === 'Escape') {
     if (activeGlassDd) closeGlassDd();
     else if (S.modal) closeModal();
@@ -2774,7 +3058,31 @@ async function setupListeners() {
     if (S.launchLogs.length > 3000) S.launchLogs.splice(0, S.launchLogs.length - 3000);
     if (S.page === 'logs') {
       const box = document.getElementById('live-log-box');
-      if (box) { box.innerHTML = renderLaunchLogLines(S); box.scrollTop = box.scrollHeight; }
+      if (box) {
+        box.innerHTML = renderLaunchLogLines(S);
+        if (S.logAutoScroll !== false) box.scrollTop = box.scrollHeight;
+      }
+      const sub = document.getElementById('log-count-sub');
+      if (sub) sub.textContent = `共 ${S.launchLogs.length} 行 · 进程运行中 (PID ${S.runningPid})`;
+    }
+  });
+  await listen('config-updated', ({ payload }) => {
+    if (payload && typeof payload === 'object') {
+      S.cfg = payload;
+      renderRightDrawer(false);
+      if (S.page === 'home' && !S.cfg.home_minimal) {
+        const slot = document.getElementById('home-content-slot');
+        if (slot) slot.innerHTML = renderHomeInner(S);
+      }
+    }
+  });
+  await listen('install-progress', ({ payload }) => {
+    if (!payload) return;
+    const activeTask = S.downloadTasks.find((t) => !t.done && t.retryType === 'instance');
+    if (activeTask) {
+      activeTask.progress = Math.max(0.05, Math.min(1, (payload.progress || 20) / 100));
+      activeTask.detail = payload.stage || activeTask.detail;
+      if (S.page === 'downloads') renderPage(false);
     }
   });
   await listen('launch-exit', ({ payload }) => {
@@ -2868,6 +3176,10 @@ async function boot() {
   const pLocal = refreshLocal().then(() => setSplash(78, '本地实例与皮肤已就绪，正在同步官方资讯...'));
   const pNews = invoke('fetch_minecraft_news').then((items) => {
     S.news = items || [];
+    if (S.page === 'home' && !S.cfg.home_minimal) {
+      const slot = document.getElementById('home-content-slot');
+      if (slot) slot.innerHTML = renderHomeInner(S);
+    }
     if (S.page === 'home' || S.rightDrawerOpen) renderRightDrawer(false);
   }).catch(() => {});
   const pRes = searchResources(false).catch(() => {});
@@ -2880,9 +3192,15 @@ async function boot() {
   if (S.page === 'version-settings') loadVersionSettingsData();
   if (!cli.open_wizard && !S.manifestVersions.length) loadManifest().catch(() => {});
 
-  await Promise.all([pLocal, Promise.race([Promise.all([pNews, pRes]), new Promise((r) => setTimeout(r, cli.open_detail ? 6000 : 1500))])]);
-  if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id);
+  const waitNet = cli.open_detail
+    ? Promise.race([pRes, new Promise((r) => setTimeout(r, 4500))])
+    : Promise.race([Promise.all([pNews, pRes]), new Promise((r) => setTimeout(r, 1500))]);
+  await Promise.all([pLocal, waitNet]);
+  if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id, S.modrinthHits[0].author || '');
   finishSplash();
+  if (cli.launch_version) {
+    launchById(cli.launch_version);
+  }
 
   if (cli.screenshot_path) {
     const waitMs = Math.max(450, Number(cli.screenshot_delay_ms) || 1200);
