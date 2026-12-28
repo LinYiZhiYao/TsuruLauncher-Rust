@@ -2951,6 +2951,62 @@ body.monochrome:not(.mode-light) .ios-switch.on::after {
   gap: 12px;
 }
 
+/* ── V1.6 Pack: Apple Storage Lens & Selective Mod Updates ── */
+.storage-bar {
+  display: flex;
+  width: 100%;
+  height: 16px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: var(--surface-pill);
+  border: 1px solid var(--glass-border);
+  gap: 2px;
+  padding: 2px;
+}
+.storage-seg {
+  height: 100%;
+  border-radius: 999px;
+  min-width: 6px;
+  transition: width 320ms var(--ease-out);
+}
+.storage-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 7px;
+}
+.storage-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+  font-size: 11.5px;
+}
+.storage-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.mod-upd-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+.mod-upd-row.checked {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--glass-border));
+  background: color-mix(in srgb, var(--accent) 6%, var(--glass-card));
+}
+
 /* Utility Flex Helpers */
 .row { display: flex; align-items: center; gap: 8px; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

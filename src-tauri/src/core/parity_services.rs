@@ -375,6 +375,249 @@ pub async fn check_and_update_mods(
     Ok((total, updated))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModUpdateCandidate {
+    pub old_path: String,
+    pub old_filename: String,
+    pub display_name: String,
+    pub current_version: String,
+    pub new_version: String,
+    pub new_filename: String,
+    pub download_url: String,
+    pub expected_sha1: String,
+    pub file_size_kb: u64,
+    pub changelog: String,
+    pub project_id: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ModUpdatePreviewReport {
+    pub checked_count: usize,
+    pub updates: Vec<ModUpdateCandidate>,
+}
+
+/// Queries Modrinth / MCIM `/version_files/update` and returns an interactive preview list WITHOUT modifying disk.
+pub async fn preview_mod_updates(
+    mods_dir: &Path,
+    mc_version: &str,
+    loader: &str,
+    prefer_mcim: bool,
+) -> Result<ModUpdatePreviewReport, String> {
+    if !mods_dir.is_dir() {
+        return Ok(ModUpdatePreviewReport {
+            checked_count: 0,
+            updates: Vec::new(),
+        });
+    }
+    let meta_map: HashMap<String, (String, String)> = crate::core::mods::scan_mods_dir(mods_dir)
+        .into_iter()
+        .map(|m| (m.file_name.to_ascii_lowercase(), (m.display_name, m.version)))
+        .collect();
+
+    let mut hash_to_path: HashMap<String, PathBuf> = HashMap::new();
+    if let Ok(rd) = fs::read_dir(mods_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file()
+                && p.extension()
+                    .and_then(|x| x.to_str())
+                    .map(|x| x.eq_ignore_ascii_case("jar"))
+                    .unwrap_or(false)
+            {
+                if let Ok(bytes) = fs::read(&p) {
+                    let digest = hex::encode(Sha1::digest(&bytes));
+                    hash_to_path.insert(digest, p);
+                }
+            }
+        }
+    }
+    if hash_to_path.is_empty() {
+        return Ok(ModUpdatePreviewReport {
+            checked_count: 0,
+            updates: Vec::new(),
+        });
+    }
+
+    let hashes: Vec<String> = hash_to_path.keys().cloned().collect();
+    let total = hashes.len();
+    let loader_slug = match loader.to_ascii_lowercase().as_str() {
+        "fabric" => "fabric",
+        "forge" => "forge",
+        "neoforge" => "neoforge",
+        "quilt" => "quilt",
+        _ => return Err("当前为原版实例，不支持自动检查模组更新".into()),
+    };
+
+    let payload = json!({
+        "hashes": hashes,
+        "algorithm": "sha1",
+        "loaders": [loader_slug],
+        "game_versions": [mc_version],
+    });
+    let client = build_http_client();
+    let bases = if prefer_mcim {
+        ["https://mod.mcimirror.top/modrinth/v2", "https://api.modrinth.com/v2"]
+    } else {
+        ["https://api.modrinth.com/v2", "https://mod.mcimirror.top/modrinth/v2"]
+    };
+
+    let mut resp_json: Option<Value> = None;
+    for base in bases {
+        let url = format!("{}/version_files/update", base);
+        if let Ok(r) = client.post(&url).json(&payload).send().await {
+            if r.status().is_success() {
+                if let Ok(v) = r.json::<Value>().await {
+                    resp_json = Some(v);
+                    break;
+                }
+            }
+        }
+    }
+    let Some(map) = resp_json.and_then(|v| v.as_object().cloned()) else {
+        return Err("连接 Modrinth 批量检查更新接口失败".into());
+    };
+
+    let mut updates: Vec<ModUpdateCandidate> = Vec::new();
+    for (old_hash, ver_obj) in map {
+        let Some(old_path) = hash_to_path.get(&old_hash) else { continue };
+        let Some(files) = ver_obj.get("files").and_then(|f| f.as_array()) else { continue };
+        let primary = files
+            .iter()
+            .find(|f| f.get("primary").and_then(|b| b.as_bool()).unwrap_or(false))
+            .or_else(|| files.first());
+        let Some(pf) = primary else { continue };
+        let new_hash = pf
+            .get("hashes")
+            .and_then(|h| h.get("sha1"))
+            .and_then(|s| s.as_str())
+            .unwrap_or("");
+        if new_hash.eq_ignore_ascii_case(&old_hash) || new_hash.is_empty() {
+            continue;
+        }
+        let Some(url) = pf.get("url").and_then(|s| s.as_str()) else { continue };
+        let Some(fname) = pf.get("filename").and_then(|s| s.as_str()) else { continue };
+        let safe_fname = Path::new(fname)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mod.jar")
+            .to_string();
+        let old_fname = old_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_string();
+        let (disp_name, cur_ver) = meta_map
+            .get(&old_fname.to_ascii_lowercase())
+            .cloned()
+            .unwrap_or_else(|| (old_fname.clone(), String::new()));
+        let new_ver = ver_obj
+            .get("version_number")
+            .and_then(|s| s.as_str())
+            .or_else(|| ver_obj.get("name").and_then(|s| s.as_str()))
+            .unwrap_or("latest")
+            .to_string();
+        let raw_changelog = ver_obj
+            .get("changelog")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .trim();
+        let changelog: String = raw_changelog.chars().take(280).collect();
+        let size_kb = pf.get("size").and_then(|v| v.as_u64()).unwrap_or(0) / 1024;
+        let project_id = ver_obj
+            .get("project_id")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        updates.push(ModUpdateCandidate {
+            old_path: old_path.to_string_lossy().to_string(),
+            old_filename: old_fname,
+            display_name: disp_name,
+            current_version: cur_ver,
+            new_version: new_ver,
+            new_filename: safe_fname,
+            download_url: url.to_string(),
+            expected_sha1: new_hash.to_string(),
+            file_size_kb: size_kb,
+            changelog,
+            project_id,
+        });
+    }
+    updates.sort_by(|a, b| a.display_name.to_ascii_lowercase().cmp(&b.display_name.to_ascii_lowercase()));
+    Ok(ModUpdatePreviewReport {
+        checked_count: total,
+        updates,
+    })
+}
+
+/// Applies user-selected Mod updates with SHA-1 verification and automatic backup in `mods/.backup/`.
+pub async fn apply_selected_mod_updates(
+    mods_dir: &Path,
+    items: Vec<ModUpdateCandidate>,
+    prefer_mcim: bool,
+) -> Result<(usize, usize), String> {
+    let dl_client = build_download_client();
+    let backup_dir = mods_dir.join(".backup");
+    let _ = tokio::fs::create_dir_all(&backup_dir).await;
+    let mut ok = 0usize;
+    let mut failed = 0usize;
+
+    for it in items {
+        let safe_fname = Path::new(&it.new_filename)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("mod.jar");
+        let mcim_url = it.download_url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top");
+        let dl_urls = if prefer_mcim && mcim_url != it.download_url {
+            vec![mcim_url, it.download_url.clone()]
+        } else if mcim_url != it.download_url {
+            vec![it.download_url.clone(), mcim_url]
+        } else {
+            vec![it.download_url.clone()]
+        };
+
+        let mut downloaded: Option<Vec<u8>> = None;
+        for u in dl_urls {
+            if let Ok(r) = dl_client.get(&u).send().await {
+                if r.status().is_success() {
+                    if let Ok(b) = r.bytes().await {
+                        let got_sha1 = hex::encode(Sha1::digest(&b));
+                        if it.expected_sha1.is_empty() || got_sha1.eq_ignore_ascii_case(&it.expected_sha1) {
+                            downloaded = Some(b.to_vec());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        let Some(bytes) = downloaded else {
+            failed += 1;
+            continue;
+        };
+
+        let old_path = PathBuf::from(&it.old_path);
+        if old_path.is_file() {
+            if let Some(old_name) = old_path.file_name() {
+                let _ = tokio::fs::copy(&old_path, backup_dir.join(old_name)).await;
+            }
+        }
+        let new_path = mods_dir.join(safe_fname);
+        let tmp_path = mods_dir.join(format!("{}.new", safe_fname));
+        if tokio::fs::write(&tmp_path, &bytes).await.is_ok()
+            && tokio::fs::rename(&tmp_path, &new_path).await.is_ok()
+        {
+            if new_path != old_path && old_path.is_file() {
+                let _ = tokio::fs::remove_file(&old_path).await;
+            }
+            ok += 1;
+        } else {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            failed += 1;
+        }
+    }
+    Ok((ok, failed))
+}
+
 /// Exports an instance into a standard `.mrpack` Modrinth modpack archive!
 pub fn export_instance_mrpack(
     inst_dir: &Path,

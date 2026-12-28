@@ -234,6 +234,9 @@ const S = {
   telemetryReport: null,
   fpsDoctorReport: null,
   fpsInstallingMods: false,
+  storageReport: null,
+  storageBusy: false,
+  modUpdateApplying: false,
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
@@ -317,6 +320,27 @@ let resSeq = 0;
 let detailSeq = 0;
 let crashSeq = 0;
 let seedSeq = 0;
+
+// 0ms In-Memory LRU Cache (5 min TTL) for Resource Search & Detail Pages!
+const RES_CACHE_TTL_MS = 5 * 60 * 1000;
+const resSearchCache = new Map();
+const resDetailCache = new Map();
+function lruGet(map, key) {
+  const hit = map.get(key);
+  if (!hit) return null;
+  if (Date.now() - hit.ts > RES_CACHE_TTL_MS) { map.delete(key); return null; }
+  map.delete(key);
+  map.set(key, hit);
+  return hit.val;
+}
+function lruSet(map, key, val, maxSize) {
+  if (map.has(key)) map.delete(key);
+  map.set(key, { val, ts: Date.now() });
+  if (map.size > maxSize) {
+    const first = map.keys().next().value;
+    if (first !== undefined) map.delete(first);
+  }
+}
 
 // Guard so background data refreshes NEVER stomp an in-flight 260ms page transition!
 let pageAnimUntil = 0;
@@ -711,7 +735,8 @@ function buildPaletteItems() {
     { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
     { label: '实验室（11 大离线工具 + NCRE + NBT + P2P 联机 + 实例对比）', tag: '页面', run: () => navigate('lab') },
     { label: '帧率体检与硬件智能优化（自动评分 + 一键补齐优化全家桶）', tag: '优化', run: () => openFpsDoctorModal() },
-    { label: '游玩热力图与 10 项成就洞察（近 16 周游玩曲线）', tag: '洞察', run: () => openTelemetryModal() },
+    { label: '游玩热力图与 10 项成就洞察（近 30 周游玩曲线）', tag: '洞察', run: () => openTelemetryModal() },
+    { label: '磁盘空间透视镜（Storage Lens · 实例/日志/缓存一键瘦身）', tag: '存储', run: () => openStorageLensModal() },
     { label: '实例 Mod 对比与同步器（左右对比 + 一键复制缺失 Mod）', tag: '工具', run: () => openDiffTool() },
     { label: 'P2P 联机房间（EasyTier 免管理员直连 + 公益中继测速）', tag: '联机', run: () => openP2pTool() },
     { label: '多服监控台（收藏服务器与导入 servers.dat）', tag: '联机', run: () => openServersModal() },
@@ -1066,8 +1091,9 @@ function renderModalBody(m) {
     return `<div class="col" style="gap:12px">
       <div class="row-between"><b style="font-size:17px;color:var(--danger)">游戏异常退出 (Exit Code ${m.code})</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
       <pre class="inset-card mono" style="padding:12px;max-height:240px;overflow:auto;font-size:11.5px;white-space:pre-wrap;user-select:text">${esc(m.tail)}</pre>
-      <div class="row" style="justify-content:flex-end">
+      <div class="row" style="justify-content:flex-end;flex-wrap:wrap">
         <button class="btn-ghost" data-act="close-modal">关闭</button>
+        <button class="btn-ghost active" data-act="copy-ai-crash-prompt">${icon('sparkles', 13)} 复制 AI 诊断提问包</button>
         <button class="btn-primary" data-act="open-crash-lab">前往实验室离线诊断</button>
       </div>
     </div>`;
@@ -1309,6 +1335,120 @@ function renderModalBody(m) {
       </div>` : ''}
     </div>`;
   }
+
+  if (m.type === 'storage-lens') {
+    const r = S.storageReport;
+    const fmtSize = (b) => {
+      const n = Number(b) || 0;
+      if (n >= 1024 * 1024 * 1024) return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+      if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+      if (n >= 1024) return `${(n / 1024).toFixed(0)} KB`;
+      return `${n} B`;
+    };
+    if (!r) {
+      return `<div class="col" style="gap:12px;padding:12px 0;align-items:center">
+        <div class="row-between" style="width:100%"><b style="font-size:16.5px">磁盘空间透视镜（Storage Lens）</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
+        <div style="padding:36px;color:var(--t3);font-size:13px">正在并发扫描 .minecraft、各实例目录、备份与缓存空间...</div>
+      </div>`;
+    }
+    const tot = Math.max(1, r.total_bytes || 0);
+    const nonZeroCats = (r.categories || []).filter((c) => c.bytes > 0);
+    return `<div class="col" style="gap:14px;max-height:78vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('hardDrive', 18)}</div>
+          <div>
+            <b style="font-size:16.5px">磁盘空间透视镜（Storage Lens）</b>
+            <div style="font-size:11.5px;color:var(--t3)">${esc(maskPath(r.mc_dir, S.cfg.privacy_mode))}</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      <div class="inset-card col" style="padding:14px 16px;gap:10px">
+        <div class="row-between" style="flex-wrap:wrap;gap:8px">
+          <div>
+            <div style="font-size:11.5px;color:var(--t3)">总计占用空间</div>
+            <div style="font-size:24px;font-weight:800;line-height:1.15;margin-top:2px">${fmtSize(r.total_bytes)}</div>
+          </div>
+          <div class="row" style="gap:7px;flex-wrap:wrap">
+            <span class="badge-neutral">可释放 ${fmtSize(r.cleanable_bytes)}</span>
+            <button class="btn-ghost btn-sm" data-act="clean-old-logs" ${S.storageBusy ? 'disabled' : ''}>${icon('trash', 12)} 清理日志/崩溃</button>
+            <button class="btn-primary btn-sm" style="min-height:30px;padding:0 13px;border-radius:999px" data-act="storage-clear-cache" ${S.storageBusy ? 'disabled' : ''}>清理缓存</button>
+          </div>
+        </div>
+        <div class="storage-bar">
+          ${nonZeroCats.map((c) => `<div class="storage-seg" style="width:${Math.max(1.8, (c.bytes / tot) * 100).toFixed(2)}%;background:${c.color}" title="${esc(c.label)}: ${fmtSize(c.bytes)}"></div>`).join('')}
+        </div>
+        <div class="storage-legend">
+          ${(r.categories || []).map((c) => `<div class="storage-legend-item">
+            <span class="storage-dot" style="background:${c.color}"></span>
+            <div class="flex-1 truncate"><div class="truncate" style="font-weight:600;color:var(--t1)">${esc(c.label)}</div><div style="font-size:10.5px;color:var(--t3)">${c.item_count} 文件</div></div>
+            <b class="mono" style="font-size:11.5px;color:var(--t1)">${fmtSize(c.bytes)}</b>
+          </div>`).join('')}
+        </div>
+      </div>
+
+      <div class="col" style="gap:7px">
+        <div class="row-between"><span style="font-size:12.5px;font-weight:700">各游戏实例体积排行 (${(r.instances || []).length})</span></div>
+        <div class="col" style="gap:6px">
+          ${(r.instances || []).length ? r.instances.map((it) => `<div class="inset-card row-between" style="padding:10px 12px;gap:10px">
+            <div class="flex-1" style="min-width:0">
+              <div class="row" style="gap:6px"><b class="truncate" style="font-size:13px">${esc(it.id)}</b><span class="badge-neutral" style="font-size:10px">${esc(it.loader)} · ${esc(it.mc_version)}</span></div>
+              <div style="font-size:11px;color:var(--t3);margin-top:2px">模组 ${fmtSize(it.mods_bytes)} · 存档 ${fmtSize(it.saves_bytes)} · 日志 ${fmtSize(it.logs_bytes)}</div>
+            </div>
+            <div class="row" style="gap:8px;flex-shrink:0">
+              <b class="mono" style="font-size:12.5px">${fmtSize(it.total_bytes)}</b>
+              <button class="btn-ghost btn-sm" data-act="open-path" data-path="${esc(it.path)}">${icon('folder', 12)} 打开</button>
+            </div>
+          </div>`).join('') : '<div class="inset-card" style="padding:20px;text-align:center;color:var(--t3);font-size:12px">暂无本地游戏实例目录</div>'}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'mod-updates') {
+    const items = m.items || [];
+    const sel = new Set(m.selected || []);
+    const allSel = items.length > 0 && sel.size === items.length;
+    return `<div class="col" style="gap:13px;max-height:78vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('refresh', 17)}</div>
+          <div>
+            <b style="font-size:16.5px">发现 ${items.length} 个可更新模组</b>
+            <div style="font-size:11.5px;color:var(--t3)">已通过 Modrinth SHA-1 扫描 ${m.checkedCount || items.length} 个 Mod · 更新前自动备份旧文件到 mods/.backup/</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div class="row-between">
+        <button class="btn-ghost btn-sm" data-act="mod-upd-select-all">${allSel ? '取消全选' : '全选全部'}</button>
+        <span style="font-size:12px;color:var(--t3)">已勾选 ${sel.size} / ${items.length} 个</span>
+      </div>
+      <div class="col" style="gap:7px">
+        ${items.map((it, idx) => {
+          const isChk = sel.has(it.old_path);
+          return `<button class="mod-upd-row ${isChk ? 'checked' : ''}" data-act="mod-upd-toggle" data-idx="${idx}">
+            <span class="ios-check-box" style="margin-top:2px;${isChk ? 'background:var(--accent);border-color:var(--accent);color:#fff' : ''}">${isChk ? icon('check', 11) : ''}</span>
+            <div class="flex-1" style="min-width:0">
+              <div class="row" style="gap:6px;flex-wrap:wrap">
+                <b style="font-size:13px;color:var(--t1)">${esc(it.display_name)}</b>
+                <span class="badge-neutral mono" style="font-size:10px">${esc(it.current_version || '旧版')} → ${esc(it.new_version)}</span>
+                <span style="font-size:10.5px;color:var(--t3)">${it.file_size_kb} KB</span>
+              </div>
+              <div class="truncate mono" style="font-size:10.5px;color:var(--t3);margin-top:2px">${esc(it.new_filename)}</div>
+              ${it.changelog ? `<div style="font-size:11px;color:var(--t2);margin-top:4px;line-height:1.45;white-space:pre-wrap">${esc(it.changelog)}</div>` : ''}
+            </div>
+          </button>`;
+        }).join('')}
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
+        <button class="btn-ghost" data-act="close-modal">稍后再说</button>
+        <button class="btn-primary" data-act="apply-mod-updates" ${!sel.size || S.modUpdateApplying ? 'disabled' : ''}>${icon('download', 13)} ${S.modUpdateApplying ? '正在校验并更新...' : `更新所选 ${sel.size} 个模组`}</button>
+      </div>
+    </div>`;
+  }
   return '';
 }
 
@@ -1447,14 +1587,45 @@ async function refreshLocal() {
   }
 }
 
-async function searchResources(animateResults = true) {
+async function searchResources(animateResults = true, forceRefresh = false) {
   const seq = ++resSeq;
+  const isFeatured = !S.resourceExpandedAll && !S.resourceQuery?.trim() && !S.resourceCat && S.resourceEnv === 'all' && !S.resourceVer && S.resourcePage === 0;
+  const cacheKey = [
+    S.resourceSource, S.resourceKind, S.resourceQuery || '', S.resourceCat || '',
+    S.resourceEnv, S.resourceVer || '', S.resourceSort, S.resourcePage,
+    S.resourcePageSize, S.cfg.prefer_mcim_mirror ? 1 : 0, isFeatured ? 1 : 0,
+  ].join('|');
+
+  if (!forceRefresh) {
+    const cached = lruGet(resSearchCache, cacheKey);
+    if (cached) {
+      S.modrinthLoading = false;
+      S.modrinthHits = cached.hits;
+      S.modrinthTotalHits = cached.totalHits;
+      S.modrinthSourceLabel = cached.sourceLabel;
+      if (cached.newestHits) S.modrinthNewestHits = cached.newestHits;
+      if (S.page === 'resources') {
+        afterPageAnim(() => {
+          const slot = document.getElementById('res-results-slot');
+          if (slot) {
+            if (animateResults) {
+              playContentCrossfade(slot, renderResourcesResults(S), { offsetY: 10, fromScale: 0.988, enterMs: 210, leaveMs: 100 });
+              slot.querySelectorAll('[data-stagger-host]').forEach((st) => playStagger(st));
+            } else {
+              slot.innerHTML = renderResourcesResults(S);
+            }
+          }
+        });
+      }
+      return;
+    }
+  }
+
   S.modrinthLoading = true;
   if (S.page === 'resources') {
     const slot = document.getElementById('res-results-slot');
     if (slot) slot.innerHTML = renderResourcesResults(S);
   }
-  const isFeatured = !S.resourceExpandedAll && !S.resourceQuery?.trim() && !S.resourceCat && S.resourceEnv === 'all' && !S.resourceVer && S.resourcePage === 0;
   try {
     const primaryReq = invoke('search_resources', {
       source: S.resourceSource,
@@ -1487,6 +1658,14 @@ async function searchResources(animateResults = true) {
     S.modrinthTotalHits = res.total_hits || 0;
     S.modrinthSourceLabel = res.source_label || 'Modrinth';
     if (newestRes) S.modrinthNewestHits = newestRes.hits || [];
+    if (S.modrinthHits.length) {
+      lruSet(resSearchCache, cacheKey, {
+        hits: S.modrinthHits,
+        totalHits: S.modrinthTotalHits,
+        sourceLabel: S.modrinthSourceLabel,
+        newestHits: newestRes ? S.modrinthNewestHits : null,
+      }, 48);
+    }
   } catch (e) {
     if (seq !== resSeq) return;
     toast('error', '资源加载失败', String(e));
@@ -1511,11 +1690,20 @@ async function searchResources(animateResults = true) {
 
 async function openResourceDetail(pid, author = '') {
   const seq = ++detailSeq;
-  S.detailLoading = true;
   S.detailTab = 'description';
   S.detailTranslated = null;
-  S.detailProject = null;
   S.detailAuthor = author || '';
+  const dKey = `${pid}|${S.cfg.prefer_mcim_mirror ? 1 : 0}`;
+  const cached = lruGet(resDetailCache, dKey);
+  if (cached) {
+    S.detailLoading = false;
+    S.detailProject = cached.project;
+    S.detailVersions = cached.versions;
+    await navigate('res-detail');
+    return;
+  }
+  S.detailLoading = true;
+  S.detailProject = null;
   S.detailVersions = [];
   await navigate('res-detail');
   try {
@@ -1523,6 +1711,7 @@ async function openResourceDetail(pid, author = '') {
     if (seq !== detailSeq) return;
     S.detailProject = res.project;
     S.detailVersions = res.versions || [];
+    if (S.detailProject) lruSet(resDetailCache, dKey, { project: S.detailProject, versions: S.detailVersions }, 24);
   } catch (e) {
     if (seq !== detailSeq) return;
     toast('error', '读取资源详情失败', String(e));
@@ -2346,7 +2535,7 @@ document.addEventListener('click', async (ev) => {
     case 'search-resources':
       S.resourcePage = 0;
       if (S.resourceQuery?.trim()) S.resourceExpandedAll = true;
-      searchResources(true);
+      searchResources(true, btn.dataset.force === '1');
       break;
     case 'open-res-detail': openResourceDetail(id, btn.dataset.author || ''); break;
     case 'cart-toggle': {
@@ -3284,14 +3473,119 @@ document.addEventListener('click', async (ev) => {
     }
     case 'check-mod-updates': {
       const inst = S.selectedInstance(); if (!inst) break;
-      S.modUpdating = true; renderPage(false);
-      toast('info', '正在通过 Modrinth SHA-1 检查更新...');
+      S.modUpdating = true;
+      const slot0 = document.getElementById('vs-content-slot');
+      if (slot0) slot0.innerHTML = renderVsTabBody(S);
+      toast('info', '正在通过 Modrinth SHA-1 检查可更新模组...');
       try {
-        const [chk, upd] = await invoke('check_and_update_mods_cmd', { instanceId: inst.id, mcVersion: inst.mc_version, loader: inst.loader.toLowerCase() });
-        toast('success', 'Mod 检查更新完成', `扫描 ${chk} 个，已更新 ${upd} 个`);
-        await loadVersionSettingsData(true);
-      } catch (e) { toast('error', '更新失败', String(e)); }
-      S.modUpdating = false; loadVersionSettingsData(true); break;
+        const rep = await invoke('preview_mod_updates_cmd', { instanceId: inst.id, mcVersion: inst.mc_version, loader: inst.loader.toLowerCase() });
+        if (!rep.updates?.length) {
+          toast('success', '全部模组已是最新版本', `共扫描 ${rep.checked_count} 个 Mod`);
+        } else {
+          openModal({
+            type: 'mod-updates',
+            width: '660px',
+            instanceId: inst.id,
+            checkedCount: rep.checked_count,
+            items: rep.updates,
+            selected: rep.updates.map((u) => u.old_path),
+          });
+        }
+      } catch (e) { toast('error', '检查更新失败', String(e)); }
+      S.modUpdating = false;
+      const slot1 = document.getElementById('vs-content-slot');
+      if (slot1) { slot1.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot1)); }
+      break;
+    }
+    case 'mod-upd-toggle':
+      if (S.modal?.type === 'mod-updates') {
+        const it = S.modal.items?.[Number(btn.dataset.idx)];
+        if (it) {
+          const set = new Set(S.modal.selected || []);
+          if (set.has(it.old_path)) set.delete(it.old_path); else set.add(it.old_path);
+          S.modal.selected = Array.from(set);
+          updateModalBody();
+        }
+      }
+      break;
+    case 'mod-upd-select-all':
+      if (S.modal?.type === 'mod-updates') {
+        const all = (S.modal.items || []).map((x) => x.old_path);
+        S.modal.selected = (S.modal.selected?.length === all.length) ? [] : all;
+        updateModalBody();
+      }
+      break;
+    case 'apply-mod-updates':
+      if (S.modal?.type === 'mod-updates' && !S.modUpdateApplying) {
+        const set = new Set(S.modal.selected || []);
+        const chosen = (S.modal.items || []).filter((x) => set.has(x.old_path));
+        if (!chosen.length) break;
+        const targetInst = S.modal.instanceId;
+        S.modUpdateApplying = true;
+        updateModalBody();
+        try {
+          const [ok, failed] = await invoke('apply_selected_mod_updates_cmd', { instanceId: targetInst, items: chosen });
+          closeModal();
+          toast(failed === 0 ? 'success' : 'warn', `模组更新完成：成功 ${ok} 个${failed ? `，失败 ${failed} 个` : ''}`, '旧版本已自动备份至 mods/.backup/');
+          await loadVersionSettingsData(true);
+        } catch (e) {
+          toast('error', '更新模组失败', String(e));
+        } finally {
+          S.modUpdateApplying = false;
+        }
+      }
+      break;
+    case 'open-storage-lens': openStorageLensModal(); break;
+    case 'clean-old-logs':
+      if (S.storageBusy) break;
+      S.storageBusy = true;
+      if (S.modal?.type === 'storage-lens') updateModalBody();
+      try {
+        const [freed, cnt] = await invoke('clean_old_logs_cmd');
+        toast('success', `已清理 ${cnt} 个日志/崩溃文件`, `释放 ${(freed / (1024 * 1024)).toFixed(2)} MB`);
+        S.storageReport = await invoke('analyze_storage_cmd');
+      } catch (e) { toast('error', '清理日志失败', String(e)); }
+      S.storageBusy = false;
+      if (S.modal?.type === 'storage-lens') updateModalBody();
+      break;
+    case 'storage-clear-cache':
+      if (S.storageBusy) break;
+      S.storageBusy = true;
+      if (S.modal?.type === 'storage-lens') updateModalBody();
+      try {
+        const freed = await invoke('clear_disk_cache');
+        S.cacheBytes = 0;
+        resSearchCache.clear();
+        resDetailCache.clear();
+        toast('success', '磁盘与内存缓存已清理', `释放 ${(freed / (1024 * 1024)).toFixed(2)} MB`);
+        S.storageReport = await invoke('analyze_storage_cmd');
+      } catch (e) { toast('error', '清理缓存失败', String(e)); }
+      S.storageBusy = false;
+      if (S.modal?.type === 'storage-lens') updateModalBody();
+      if (S.page === 'settings') renderPage(false);
+      break;
+    case 'lab-load-latest-crash': {
+      const inst = S.selectedInstance();
+      if (!inst) return toast('warn', '请先选择或安装一个游戏实例');
+      try {
+        const f = await invoke('load_latest_crash_cmd', { instanceId: inst.id });
+        S.crashInput = f.content;
+        S.crashReport = await invoke('analyze_crash_cmd', { raw: f.content });
+        renderPage(false);
+        toast('success', `已载入 ${f.file_name}`, `修改时间 ${f.modified_label}（已自动脱敏路径与令牌）`);
+      } catch (e) { toast('warn', '未找到崩溃日志', String(e)); }
+      break;
+    }
+    case 'copy-ai-crash-prompt': {
+      const raw = S.modal?.type === 'crash' ? (S.modal.tail || '') : (S.crashInput || '');
+      if (!raw.trim()) return toast('warn', '请先粘贴崩溃日志或点击「读取最新崩溃」');
+      const inst = S.selectedInstance();
+      try {
+        const prompt = await invoke('build_ai_crash_prompt_cmd', { raw, instanceId: inst ? inst.id : '' });
+        await navigator.clipboard.writeText(prompt).catch(() => {});
+        toast('success', '已复制 AI 脱敏诊断提问包', '直接 Ctrl+V 粘贴到 ChatGPT / Claude / DeepSeek 即可精确定位');
+      } catch (e) { toast('error', '生成提问包失败', String(e)); }
+      break;
     }
     case 'export-mrpack': {
       const inst = S.selectedInstance(); if (!inst) break;
@@ -3686,12 +3980,14 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'toggle-mcim':
+      resSearchCache.clear();
+      resDetailCache.clear();
       toggleCfgBool('prefer_mcim_mirror', btn, () => {
         if (S.page === 'resources') {
           const mBtn = document.getElementById('res-mirror-btn');
           if (mBtn) mBtn.innerHTML = `${icon('globe', 14)} ${S.cfg.prefer_mcim_mirror ? 'MCIM 镜像' : '官方源'}`;
           updateResSourceSub();
-          searchResources(true);
+          searchResources(true, true);
         }
       });
       break;
@@ -3819,6 +4115,14 @@ async function openFpsDoctorModal() {
   S.fpsDoctorReport = null;
   openModal({ type: 'fps-doctor', width: '690px' });
   await refreshFpsDoctor();
+}
+async function openStorageLensModal() {
+  S.storageReport = null;
+  openModal({ type: 'storage-lens', width: '690px' });
+  try {
+    S.storageReport = await invoke('analyze_storage_cmd');
+    if (S.modal?.type === 'storage-lens') updateModalBody();
+  } catch (e) { toast('error', '存储分析失败', String(e)); }
 }
 
 async function resolvePickerDeps(modal) {
@@ -4452,6 +4756,7 @@ async function boot() {
   }
   if (cli.open_telemetry) await openTelemetryModal();
   if (cli.open_fps_doctor) await openFpsDoctorModal();
+  if (cli.open_storage) await openStorageLensModal();
   if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id, S.modrinthHits[0].author || '');
   finishSplash();
   if (cli.launch_version) {

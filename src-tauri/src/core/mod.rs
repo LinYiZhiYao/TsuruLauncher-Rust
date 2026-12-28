@@ -20,6 +20,7 @@ pub mod parity_services;
 pub mod quiz;
 pub mod server_ping;
 pub mod skin;
+pub mod storage;
 pub mod telemetry;
 pub mod updater;
 pub mod win_dialog;

@@ -43,6 +43,7 @@ fn parse_cli() -> CliBootstrap {
             "--open-servers" => cli.open_servers = true,
             "--open-telemetry" => cli.open_telemetry = true,
             "--open-fps-doctor" => cli.open_fps_doctor = true,
+            "--open-storage" => cli.open_storage = true,
             "--privacy" => cli.privacy = true,
             "--vs-tab" if i + 1 < args.len() => {
                 cli.vs_tab = Some(args[i + 1].clone());
@@ -267,6 +268,12 @@ fn main() {
             commands::diff_instances_cmd,
             commands::copy_mod_to_instance_cmd,
             commands::export_launch_bat_cmd,
+            commands::analyze_storage_cmd,
+            commands::clean_old_logs_cmd,
+            commands::load_latest_crash_cmd,
+            commands::build_ai_crash_prompt_cmd,
+            commands::preview_mod_updates_cmd,
+            commands::apply_selected_mod_updates_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");

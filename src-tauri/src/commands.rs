@@ -2,7 +2,7 @@ use crate::core::ai_tools::{self, AiToolInfo};
 use crate::core::auth::{self, AccountKind};
 use crate::core::bisect::{self, BisectSession};
 use crate::core::config::{self, InstanceProfile, LauncherConfig};
-use crate::core::crash::{self, CrashDiagnosis};
+use crate::core::crash::{self, CrashDiagnosis, LatestCrashFile};
 use crate::core::fps_doctor::{self, FpsDoctorReport};
 use crate::core::game_options::{self, GameOptionsDto};
 use crate::core::java::{self, JavaRuntime};
@@ -16,10 +16,13 @@ use crate::core::mods::{self, ContentSubTab, GenericContentItem, ModAuditReport,
 use crate::core::mojang::{self, ManifestVersion};
 use crate::core::nbt::{self, NbtInspectResult};
 use crate::core::p2p::{self, DetectedLanWorld, InvitePreviewDto, P2pRuntime, P2pStatusDto, RelayNodeProbe};
-use crate::core::parity_services::{self, MinecraftNewsItem};
+use crate::core::parity_services::{
+    self, MinecraftNewsItem, ModUpdateCandidate, ModUpdatePreviewReport,
+};
 use crate::core::quiz::{self, ExamPaper, PythonRunResult, QuizBank, QuizProgress};
 use crate::core::server_ping::{self, SavedServer, ServerStatus};
 use crate::core::skin;
+use crate::core::storage::{self, StorageReport};
 use crate::core::telemetry::{self, TelemetryReport};
 use crate::core::updater;
 use crate::core::win_dialog;
@@ -56,6 +59,7 @@ pub struct CliBootstrap {
     pub open_servers: bool,
     pub open_telemetry: bool,
     pub open_fps_doctor: bool,
+    pub open_storage: bool,
     pub privacy: bool,
     pub launch_version: Option<String>,
     pub screenshot_path: Option<String>,
@@ -2303,4 +2307,102 @@ pub async fn export_launch_bat_cmd(
     );
     std::fs::write(&out_path, script).map_err(|e| e.to_string())?;
     Ok(Some(out_path.to_string_lossy().to_string()))
+}
+
+// ── 14. V1.6 PACK: STORAGE LENS, AI CRASH PROMPT, INTERACTIVE MOD UPDATE PREVIEW ──
+
+#[tauri::command]
+pub async fn analyze_storage_cmd(state: State<'_, AppState>) -> Result<StorageReport, String> {
+    let mc_dir = PathBuf::from(&state.cfg.lock().unwrap().game_path);
+    let appdata = config::tsuru_appdata_dir();
+    let cache = config::tsuru_local_cache_dir();
+    tokio::task::spawn_blocking(move || storage::analyze_storage(&mc_dir, &appdata, &cache))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn clean_old_logs_cmd(state: State<'_, AppState>) -> Result<(u64, usize), String> {
+    let mc_dir = PathBuf::from(&state.cfg.lock().unwrap().game_path);
+    tokio::task::spawn_blocking(move || storage::clean_old_logs_and_crashes(&mc_dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn load_latest_crash_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<LatestCrashFile, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || crash::load_latest_crash_report(&gdir))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn build_ai_crash_prompt_cmd(
+    raw: String,
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let cfg = state.cfg.lock().unwrap().clone();
+    tokio::task::spawn_blocking(move || {
+        let mc_dir = PathBuf::from(&cfg.game_path);
+        let instances = minecraft::scan_local_instances(&mc_dir);
+        let inst = instances
+            .iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .or_else(|| instances.iter().find(|i| !i.is_broken));
+        let (inst_name, mc_ver, loader_name, gdir, ram_mb, java_str) = if let Some(i) = inst {
+            let prof = config::load_instance_profile(&i.version_dir);
+            let ram = if prof.custom_memory { prof.max_ram_mb } else { cfg.max_ram_mb };
+            let javas = java::detect_java_runtimes(&mc_dir);
+            let jtxt = java::pick_best_java(&javas, i.required_java)
+                .and_then(|p| javas.iter().find(|j| j.path == p).map(|j| format!("Java {} ({})", j.major, j.vendor)))
+                .unwrap_or_else(|| format!("要求 Java {}+", i.required_java));
+            (i.id.clone(), i.mc_version.clone(), i.loader.clone(), resolve_game_dir(&cfg, &i.id), ram, jtxt)
+        } else {
+            ("未知实例".into(), "未知".into(), "未知".into(), mc_dir.clone(), cfg.max_ram_mb, "未知".into())
+        };
+        let enabled_mods: Vec<String> = mods::scan_mods_dir(&gdir.join("mods"))
+            .into_iter()
+            .filter(|m| !m.disabled)
+            .map(|m| if m.version.is_empty() { m.display_name } else { format!("{} ({})", m.display_name, m.version) })
+            .collect();
+        let gpu = fps_doctor::detect_windows_gpu();
+        crash::build_ai_crash_prompt(&raw, &inst_name, &mc_ver, &loader_name, &java_str, ram_mb, &gpu, &enabled_mods)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn preview_mod_updates_cmd(
+    instance_id: String,
+    mc_version: String,
+    loader: String,
+    state: State<'_, AppState>,
+) -> Result<ModUpdatePreviewReport, String> {
+    let (mods_dir, prefer_mcim) = {
+        let g = state.cfg.lock().unwrap();
+        (resolve_game_dir(&g, &instance_id).join("mods"), g.prefer_mcim_mirror)
+    };
+    parity_services::preview_mod_updates(&mods_dir, &mc_version, &loader, prefer_mcim).await
+}
+
+#[tauri::command]
+pub async fn apply_selected_mod_updates_cmd(
+    instance_id: String,
+    items: Vec<ModUpdateCandidate>,
+    state: State<'_, AppState>,
+) -> Result<(usize, usize), String> {
+    let (mods_dir, prefer_mcim) = {
+        let g = state.cfg.lock().unwrap();
+        (resolve_game_dir(&g, &instance_id).join("mods"), g.prefer_mcim_mirror)
+    };
+    parity_services::apply_selected_mod_updates(&mods_dir, items, prefer_mcim).await
 }

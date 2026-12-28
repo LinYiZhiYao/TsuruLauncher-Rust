@@ -671,7 +671,7 @@ export function renderResources(S) {
         </div>
         <div class="row" style="gap:8px">
           <button class="btn-ghost" id="res-mirror-btn" data-act="toggle-mcim">${icon('globe', 14)} ${mirrorTxt}</button>
-          <button class="btn-ghost" data-act="search-resources">${icon('refresh', 13)} 刷新</button>
+          <button class="btn-ghost" data-act="search-resources" data-force="1">${icon('refresh', 13)} 刷新</button>
         </div>
       </div>
 

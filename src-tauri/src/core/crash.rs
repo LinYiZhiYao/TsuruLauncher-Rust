@@ -1,4 +1,7 @@
+use chrono::{DateTime, Local};
 use serde::Serialize;
+use std::fs;
+use std::path::Path;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct CrashDiagnosis {
@@ -6,6 +9,14 @@ pub struct CrashDiagnosis {
     pub severity: &'static str,
     pub explanation: &'static str,
     pub fix_hint: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct LatestCrashFile {
+    pub path: String,
+    pub file_name: String,
+    pub modified_label: String,
+    pub content: String,
 }
 
 /// Complete 13-rule offline Minecraft crash log analyzer (1:1 with WPF `LabPage.xaml.cs` + `CrashAnalyzerService.cs`).
@@ -146,4 +157,201 @@ pub fn extract_key_exception_line(raw: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Redacts Windows usernames (`C:\Users\<name>\`), Minecraft access tokens, and session IDs.
+pub fn sanitize_crash_text(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for line in raw.lines() {
+        let mut s = line.to_string();
+        // Redact C:\Users\<name>\ or C:/Users/<name>/
+        for sep in ['\\', '/'] {
+            let needle = format!("Users{}", sep);
+            let mut search_from = 0usize;
+            while let Some(pos) = s[search_from..].find(&needle) {
+                let abs = search_from + pos + needle.len();
+                if let Some(end_rel) = s[abs..].find(sep) {
+                    if end_rel > 0 && &s[abs..abs + end_rel] != "<USER>" {
+                        s.replace_range(abs..abs + end_rel, "<USER>");
+                        search_from = abs + "<USER>".len();
+                        continue;
+                    }
+                }
+                search_from = abs;
+            }
+        }
+        // Redact --accessToken <value>
+        if let Some(idx) = s.find("--accessToken ") {
+            let start = idx + "--accessToken ".len();
+            let end = s[start..].find(' ').map(|o| start + o).unwrap_or(s.len());
+            s.replace_range(start..end, "<REDACTED>");
+        }
+        if let Some(idx) = s.find("Session ID is token:") {
+            let start = idx + "Session ID is token:".len();
+            let end = s[start..].find(')').map(|o| start + o).unwrap_or(s.len());
+            s.replace_range(start..end, "<REDACTED>");
+        }
+        out.push_str(&s);
+        out.push('\n');
+    }
+    out
+}
+
+/// Finds the newest crash report in `crash-reports/` (or falls back to `logs/latest.log`).
+pub fn load_latest_crash_report(game_dir: &Path) -> Result<LatestCrashFile, String> {
+    let mut candidates: Vec<(std::time::SystemTime, std::path::PathBuf)> = Vec::new();
+    let crash_dir = game_dir.join("crash-reports");
+    if let Ok(rd) = fs::read_dir(&crash_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() {
+                let mtime = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                candidates.push((mtime, p));
+            }
+        }
+    }
+    candidates.sort_by(|a, b| b.0.cmp(&a.0));
+
+    let chosen = candidates
+        .into_iter()
+        .next()
+        .map(|(t, p)| (t, p))
+        .or_else(|| {
+            let latest = game_dir.join("logs").join("latest.log");
+            if latest.is_file() {
+                let t = fs::metadata(&latest)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::UNIX_EPOCH);
+                Some((t, latest))
+            } else {
+                None
+            }
+        })
+        .ok_or_else(|| "当前实例的 crash-reports 和 logs/latest.log 均不存在".to_string())?;
+
+    let raw_bytes = fs::read(&chosen.1).map_err(|e| format!("读取崩溃文件失败: {}", e))?;
+    let text = String::from_utf8_lossy(&raw_bytes).to_string();
+    // Keep at most the last 32KB if latest.log is huge
+    let trimmed = if text.len() > 32_768 {
+        let start = text.len() - 32_768;
+        let boundary = text[start..].find('\n').map(|o| start + o + 1).unwrap_or(start);
+        text[boundary..].to_string()
+    } else {
+        text
+    };
+    let dt: DateTime<Local> = chosen.0.into();
+    Ok(LatestCrashFile {
+        path: chosen.1.to_string_lossy().to_string(),
+        file_name: chosen
+            .1
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("crash.txt")
+            .to_string(),
+        modified_label: dt.format("%Y-%m-%d %H:%M").to_string(),
+        content: sanitize_crash_text(&trimmed),
+    })
+}
+
+/// Builds a concise, token-efficient, privacy-redacted Markdown prompt ready to paste into ChatGPT / Claude / DeepSeek.
+#[allow(clippy::too_many_arguments)]
+pub fn build_ai_crash_prompt(
+    raw: &str,
+    instance_id: &str,
+    mc_version: &str,
+    loader: &str,
+    java_info: &str,
+    ram_mb: u32,
+    gpu_name: &str,
+    enabled_mods: &[String],
+) -> String {
+    let clean = sanitize_crash_text(raw);
+    let diags = analyze_crash_log(&clean);
+    let key_exc = extract_key_exception_line(&clean);
+
+    // Extract key stacktrace window around first exception/fatal + last 30 lines
+    let lines: Vec<&str> = clean.lines().collect();
+    let mut excerpt: Vec<&str> = Vec::new();
+    if let Some(pos) = lines.iter().position(|l| {
+        l.contains("Caused by:")
+            || l.contains("Exception")
+            || l.contains("FATAL")
+            || l.contains("Error:")
+            || l.contains("Description:")
+    }) {
+        let lo = pos.saturating_sub(3);
+        let hi = (pos + 42).min(lines.len());
+        excerpt.extend_from_slice(&lines[lo..hi]);
+    }
+    if excerpt.len() < 20 {
+        let tail_start = lines.len().saturating_sub(45);
+        excerpt = lines[tail_start..].to_vec();
+    }
+
+    let mut md = String::new();
+    md.push_str("请你作为资深 Minecraft 模组与 JVM 排障专家，帮我定位以下崩溃的根本原因，并给出精确到具体 Mod 文件或配置的修复步骤（请用简体中文分点作答）：\n\n");
+    md.push_str("### 1. 运行环境（已自动脱敏）\n");
+    md.push_str(&format!("- **实例**：`{}` ({} / MC {})\n", instance_id, loader, mc_version));
+    md.push_str(&format!("- **Java**：`{}` | **分配内存**：`{} MB`\n", java_info, ram_mb));
+    md.push_str(&format!("- **显卡**：`{}`\n", gpu_name));
+    md.push_str(&format!("- **已启用模组数**：{}\n", enabled_mods.len()));
+
+    if let Some(ke) = key_exc {
+        md.push_str(&format!("\n### 2. 提取到的核心异常行\n```text\n{}\n```\n", ke));
+    }
+    if !diags.is_empty() {
+        md.push_str("\n### 3. 本地离线规则初诊\n");
+        for d in diags.iter().take(4) {
+            md.push_str(&format!("- **[{}] {}**：{}\n", d.severity, d.title, d.explanation));
+        }
+    }
+    if !enabled_mods.is_empty() {
+        md.push_str("\n### 4. 已启用模组清单\n");
+        let show_n = enabled_mods.len().min(60);
+        md.push_str(&enabled_mods[..show_n].join(", "));
+        if enabled_mods.len() > show_n {
+            md.push_str(&format!(" ...（另含 {} 个）", enabled_mods.len() - show_n));
+        }
+        md.push('\n');
+    }
+    md.push_str("\n### 5. 关键报错堆栈摘录\n```log\n");
+    md.push_str(&excerpt.join("\n"));
+    md.push_str("\n```\n");
+    md
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_windows_user_and_tokens() {
+        let sample = "java.io.IOException: C:\\Users\\Alice\\AppData\\test.jar\n--accessToken secret_jwt_12345 --uuid abc\n(Session ID is token:xyz999:uuid)\n";
+        let clean = sanitize_crash_text(sample);
+        assert!(!clean.contains("Alice"));
+        assert!(clean.contains("C:\\Users\\<USER>\\AppData\\test.jar"));
+        assert!(!clean.contains("secret_jwt_12345"));
+        assert!(!clean.contains("xyz999"));
+    }
+
+    #[test]
+    fn builds_structured_ai_prompt() {
+        let raw = "java.lang.OutOfMemoryError: Java heap space\n\tat net.minecraft.Main.main(Main.java:10)\n";
+        let prompt = build_ai_crash_prompt(
+            raw,
+            "1.21.4-Fabric",
+            "1.21.4",
+            "Fabric",
+            "Java 21",
+            2048,
+            "RTX 5060",
+            &["sodium 0.6.0".into(), "lithium 0.14.0".into()],
+        );
+        assert!(prompt.contains("OutOfMemoryError"));
+        assert!(prompt.contains("sodium 0.6.0"));
+        assert!(prompt.contains("1.21.4-Fabric"));
+    }
 }

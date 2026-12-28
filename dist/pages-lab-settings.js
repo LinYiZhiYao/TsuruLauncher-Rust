@@ -125,11 +125,13 @@ export function renderLabToolDetail(S) {
   if (tool === 'crash') {
     body = `<div class="glass-card col" style="padding:20px;gap:12px">
       <div class="row-between" style="flex-wrap:wrap;gap:8px">
-        <div style="font-size:18px;font-weight:700">崩溃日志分析（13 条离线诊断规则）</div>
-        <div class="row">
-          <button class="btn-ghost" data-act="lab-load-crash-file">${icon('folder', 13)} 读取 .log 文件</button>
-          <button class="btn-ghost" data-act="lab-sample-crash">载入示例</button>
-          <button class="btn-ghost" data-act="lab-clear-crash">清空</button>
+        <div style="font-size:18px;font-weight:700">崩溃日志分析（13 条离线诊断规则 + AI 脱敏提问包）</div>
+        <div class="row" style="flex-wrap:wrap;gap:6px">
+          <button class="btn-ghost btn-sm active" data-act="lab-load-latest-crash">${icon('activity', 13)} 读取最新崩溃</button>
+          <button class="btn-ghost btn-sm" data-act="lab-load-crash-file">${icon('folder', 13)} 打开 .log 文件</button>
+          <button class="btn-primary btn-sm" style="min-height:30px;padding:0 13px;border-radius:999px" data-act="copy-ai-crash-prompt">${icon('sparkles', 13)} 复制 AI 诊断提问包</button>
+          <button class="btn-ghost btn-sm" data-act="lab-sample-crash">载入示例</button>
+          <button class="btn-ghost btn-sm" data-act="lab-clear-crash">清空</button>
         </div>
       </div>
       <textarea class="glass-input" rows="7" placeholder="粘贴 crash-report 或 latest.log 内容，实时匹配原因..." data-bind="crashInput">${esc(S.crashInput)}</textarea>
@@ -1078,6 +1080,10 @@ export function renderSettings(S) {
     <div>
       <div class="settings-group-label">存储缓存与版本更新</div>
       <div class="settings-group-card">
+        <div class="settings-row row-between">
+          <div><div style="font-size:14px;font-weight:600">磁盘空间透视镜（Storage Lens）</div><div style="font-size:12px;color:var(--t3)">可视化分析实例 / 模组 / 存档 / 材质 / 日志占用，支持一键清理旧日志与缓存</div></div>
+          <button class="btn-ghost active" data-act="open-storage-lens">${icon('hardDrive', 14)} 存储空间分析</button>
+        </div>
         <div class="settings-row row-between">
           <div><div style="font-size:14px;font-weight:600">磁盘图标与临时缓存</div><div style="font-size:12px;color:var(--t3)">当前占用 ${(S.cacheBytes / (1024 * 1024)).toFixed(2)} MB</div></div>
           <button class="btn-ghost" data-act="clear-cache">一键清理缓存</button>

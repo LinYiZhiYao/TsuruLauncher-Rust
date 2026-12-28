@@ -96,9 +96,13 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![P2P 联机房间](docs/screenshots/p2p.png)
 
-**设置** — 浅色 / 深色 / OLED 纯黑三模式、8 组现代珠宝强调色单行排布、GPU 实时背景高斯模糊、液态玻璃通透度调节、镜面追光开关、隐私模式（自动脱敏用户名与本地路径）与 DPAPI 加密账号导入导出
+**设置** — 浅色 / 深色 / OLED 纯黑三模式、8 组现代珠宝强调色单行排布、GPU 实时背景高斯模糊、液态玻璃通透度调节、镜面追光开关、隐私模式、DPAPI 加密账号导入导出与 **Apple 风格磁盘空间透视镜（Storage Lens）**
 
 ![设置](docs/screenshots/settings.png)
+
+**磁盘空间透视镜（Storage Lens · 曜石黑深色）** — 并发剖析 `.minecraft` 下实例/模组/存档、游戏材质与音频、运行库、世界备份、日志崩溃与缓存空间占用，按体积排行各实例，支持一键清理旧日志/崩溃报告与缓存
+
+![磁盘空间透视镜](docs/screenshots/storage-lens-dark.png)
 
 ## 设计
 
@@ -176,10 +180,10 @@ TsuruLauncher-Rust/
 │   ├── assets/                    内置 9 套官方默认皮肤与 620 题 NCRE Python 题库
 │   └── src/
 │       ├── main.rs                Tauri 入口、CLI 参数解析与全局文件拖放监听
-│       ├── commands.rs            107 项前后端 IPC 命令桥接与无损窗口截图命令
+│       ├── commands.rs            112 项前后端 IPC 命令桥接与无损窗口截图命令
 │       └── core/                  auth / dpapi / config / minecraft / mojang / loader /
 │                                  modrinth / mods / bisect / game_options / world_tools /
-│                                  nbt / p2p / fps_doctor / telemetry / updater / skin /
+│                                  nbt / p2p / fps_doctor / telemetry / storage / updater / skin /
 │                                  java / crash / server_ping / quiz / ai_tools / parity_services / win_dialog
 └── docs/screenshots/              README 实机验收截图
 ```
@@ -192,7 +196,11 @@ TsuruLauncher-Rust/
 - **50 项前后端实测 Bug 彻底清零**：
   - **Rust 后端**：补齐 Quilt / NeoForge 完整加载器安装与 Forge / OptiFine CLI 自动安装；修复 Forge 1.17+ `--add-opens` 参数去重崩溃、MC ≤ 1.12.2 重复参数与 `--server/--port` 直连、Java 21~23 分代 ZGC 版本判断、`assets/objects` 24 路并发拉取与库 SHA-1 校验、3000 行滑动窗口防卡死日志流与 GBK 防崩；`ShellExecuteW` 原生打开链接修复微软 OAuth `&` 截断；PowerShell 对话框全量 UTF-8 修复中文路径乱码；`.mrpack` 导入导出 Zip Slip 严格拦截与加载器依赖写入；128×128 高清皮肤缩略图 UV 缩放；Modrinth `/versions?ids` 批量拉取最新 40 版本提速 30 倍（根治 MCIM 大项目详情超时空白）与完整 CurseForge 详情页支持；Mojang / BMCLAPI 版本清单双源并发竞速 + 磁盘离线缓存；版本目录 `WalkDir` 深度扩容至 6 层自动发现官方内置 Java 运行时。
   - **前端全页面**：修复 Modrinth 一键安装 `primary_file_url`、崩溃日志 `explanation`/`fix_hint`、NCRE 620 题统计/真题筛选/Fisher-Yates 真乱序/自动判题、最近世界存档字段、AI 工具本地版本号、模组大小与版本显示、版本设置真正按实例独立持久化、下载失败任务真实重试、安装进度与后台配置实时事件同步、弹窗缩放态 FLIP 滑块像素级对齐、滚轮惯性与拖动滚动条冲突。
-- **16 大重磅旗舰创新功能**：
+- **20 大重磅旗舰创新功能**：
+  - **Apple 风格磁盘空间透视镜（Storage Lens）**：并发扫描 `.minecraft` 与所有版本目录，用多色分段空间条与实例体积排行榜清晰展示模组/存档/材质/运行库/备份/日志占用，一键清理旧日志、崩溃报告与缓存瘦身。
+  - **AI 脱敏崩溃诊断提问包 & 最新崩溃一键加载**：崩溃弹窗与实验室一键读取实例最新 `crash-reports` / `latest.log`，自动脱敏 Windows 用户名与 `--accessToken`，打包实例环境、显卡、启用模组与精炼堆栈生成高信噪比 Markdown 提问包，一键复制直贴 ChatGPT / Claude / DeepSeek。
+  - **Mod 可视化更新预览与勾选升级**：单次 SHA-1 批量拉取 Modrinth 可更新列表，弹窗逐条呈现 `旧版 → 新版` 与更新日志摘要，支持自由勾选、升级前自动备份旧 JAR 至 `mods/.backup/` 并做 SHA-1 校验原子替换。
+  - **0ms 资源站 LRU 内存缓存**：资源分类切换、翻页与详情返回内置 5 分钟 TTL LRU 缓存，二次浏览 0ms 瞬开零闪烁（点「刷新」或切换镜像源即时穿透更新）。
   - **帧率体检与硬件智能优化（FPS Doctor）**：零延迟通过 Win32 注册表与 `sysinfo` 识别本机显卡/CPU/物理内存，对当前实例输出 `0–100` 环形评分（`S/A/B/C`），一键修复堆内存、分代 ZGC、`options.txt` 帧率瓶颈，并支持按当前加载器（Fabric/Quilt 或 Forge/NeoForge）一键批量补齐 Sodium / Lithium / FerriteCore / Entity Culling / ImmediatelyFast（或 Embeddium / ModernFix）优化全家桶。
   - **游玩热力图 & 10 项真实成就墙**：后台持久化记录每次启动的时长、实例占比、峰值内存与崩溃次数，在弹窗内呈现近 30 周 GitHub 风格活跃度热力图、连续打卡天数、实例时长分布与 10 项真实数据驱动成就。
   - **顶栏实时性能灵动胶囊 & 卡死强杀**：游戏运行期间每 2 秒采样单进程真实内存（RSS GB）、CPU 占比与运行时长显示在顶栏状态胶囊，卡死时可一键「强杀」整棵进程树。
