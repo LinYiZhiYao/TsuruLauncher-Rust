@@ -488,3 +488,121 @@ pub fn render_3d_thumbnail(skin: &RgbaImage, slim: bool) -> (u32, u32, Vec<u8>) 
 
     (w, h, img.into_raw())
 }
+
+/// Fetches any official Java Edition player's skin PNG by Minecraft username and saves it locally!
+pub async fn fetch_skin_by_username(username: &str) -> Result<(String, bool), String> {
+    let uname = username.trim();
+    if uname.len() < 3
+        || uname.len() > 16
+        || !uname.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return Err("请输入有效的正版玩家名（3~16 位字母、数字或下划线）".into());
+    }
+
+    let client = build_http_client();
+    // Step 1: Resolve UUID via Mojang official API (fallback to playerdb.co if rate-limited)
+    let mut uuid = String::new();
+    let mut canonical_name = uname.to_string();
+
+    if let Ok(r) = client
+        .get(format!("https://api.mojang.com/users/profiles/minecraft/{}", uname))
+        .send()
+        .await
+    {
+        if r.status().is_success() {
+            if let Ok(v) = r.json::<Value>().await {
+                if let Some(id) = v.get("id").and_then(|s| s.as_str()) {
+                    uuid = id.replace('-', "");
+                }
+                if let Some(n) = v.get("name").and_then(|s| s.as_str()) {
+                    canonical_name = n.to_string();
+                }
+            }
+        }
+    }
+    if uuid.is_empty() {
+        if let Ok(r) = client
+            .get(format!("https://playerdb.co/api/player/minecraft/{}", uname))
+            .send()
+            .await
+        {
+            if r.status().is_success() {
+                if let Ok(v) = r.json::<Value>().await {
+                    if let Some(id) = v
+                        .pointer("/data/player/raw_id")
+                        .and_then(|s| s.as_str())
+                    {
+                        uuid = id.replace('-', "");
+                    }
+                    if let Some(n) = v
+                        .pointer("/data/player/username")
+                        .and_then(|s| s.as_str())
+                    {
+                        canonical_name = n.to_string();
+                    }
+                }
+            }
+        }
+    }
+    if uuid.is_empty() {
+        return Err(format!("未找到正版玩家「{}」，请检查拼写或稍后重试", uname));
+    }
+
+    // Step 2: Fetch signed texture profile from Mojang sessionserver
+    let prof_url = format!(
+        "https://sessionserver.mojang.com/session/minecraft/profile/{}",
+        uuid
+    );
+    let prof_resp = client
+        .get(&prof_url)
+        .send()
+        .await
+        .map_err(|e| format!("拉取 Mojang 皮肤档案失败: {}", e))?;
+    if !prof_resp.status().is_success() {
+        return Err(format!("Mojang 皮肤档案接口返回 HTTP {}", prof_resp.status().as_u16()));
+    }
+    let prof_json: Value = prof_resp.json().await.map_err(|e| e.to_string())?;
+    let tex_b64 = prof_json
+        .get("properties")
+        .and_then(|p| p.as_array())
+        .and_then(|arr| {
+            arr.iter()
+                .find(|x| x.get("name").and_then(|n| n.as_str()) == Some("textures"))
+        })
+        .and_then(|x| x.get("value"))
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| "该玩家档案不包含皮肤纹理信息".to_string())?;
+
+    let tex_bytes = B64
+        .decode(tex_b64)
+        .map_err(|_| "解析 Mojang Base64 皮肤纹理失败".to_string())?;
+    let tex_json: Value = serde_json::from_slice(&tex_bytes).map_err(|e| e.to_string())?;
+    let skin_url = tex_json
+        .pointer("/textures/SKIN/url")
+        .and_then(|s| s.as_str())
+        .ok_or_else(|| "该玩家当前使用的是默认皮肤".to_string())?;
+    let is_slim = tex_json
+        .pointer("/textures/SKIN/metadata/model")
+        .and_then(|s| s.as_str())
+        .map(|m| m.eq_ignore_ascii_case("slim"))
+        .unwrap_or(false);
+
+    // Step 3: Download PNG & validate dimensions before saving
+    let png_resp = client
+        .get(skin_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载皮肤 PNG 失败: {}", e))?;
+    if !png_resp.status().is_success() {
+        return Err(format!("下载皮肤 PNG 返回 HTTP {}", png_resp.status().as_u16()));
+    }
+    let png_bytes = png_resp.bytes().await.map_err(|e| e.to_string())?;
+    image::load_from_memory(&png_bytes).map_err(|_| "下载到的皮肤文件不是有效 PNG 图片".to_string())?;
+
+    let root = skins_root_dir();
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let out_path = root.join(format!("{}.png", safe_filename_part(&canonical_name)));
+    std::fs::write(&out_path, &png_bytes).map_err(|e| format!("保存皮肤文件失败: {}", e))?;
+
+    Ok((canonical_name, is_slim))
+}

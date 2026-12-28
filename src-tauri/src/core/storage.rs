@@ -116,7 +116,7 @@ pub fn analyze_storage(mc_dir: &Path, appdata_dir: &Path, cache_dir: &Path) -> S
         },
         StorageCategory {
             key: "assets".into(),
-            label: "游戏材质与音频 (assets)".into(),
+            label: "游戏材质与音频".into(),
             bytes: assets_b,
             color: "#3B82F6".into(),
             item_count: assets_n,
@@ -124,7 +124,7 @@ pub fn analyze_storage(mc_dir: &Path, appdata_dir: &Path, cache_dir: &Path) -> S
         },
         StorageCategory {
             key: "libraries".into(),
-            label: "运行库 (libraries)".into(),
+            label: "游戏运行库".into(),
             bytes: libs_b,
             color: "#8B5CF6".into(),
             item_count: libs_n,

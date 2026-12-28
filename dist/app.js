@@ -237,6 +237,16 @@ const S = {
   storageReport: null,
   storageBusy: false,
   modUpdateApplying: false,
+  starterRecipes: [],
+  recipeBusy: false,
+  batchProgress: null,
+  shareTab: 'export',
+  shareExportResult: null,
+  shareExportBusy: false,
+  shareImportInput: '',
+  shareImportPreview: null,
+  shareTargetInst: '',
+  shareApplying: false,
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
@@ -737,6 +747,9 @@ function buildPaletteItems() {
     { label: '帧率体检与硬件智能优化（自动评分 + 一键补齐优化全家桶）', tag: '优化', run: () => openFpsDoctorModal() },
     { label: '游玩热力图与 10 项成就洞察（近 30 周游玩曲线）', tag: '洞察', run: () => openTelemetryModal() },
     { label: '磁盘空间透视镜（Storage Lens · 实例/日志/缓存一键瘦身）', tag: '存储', run: () => openStorageLensModal() },
+    { label: '一键配方中心（高帧电竞 / 电影光影 / 生电红石 / QoL 精选包）', tag: '配方', run: () => openRecipesModal() },
+    { label: '实例 Mod 分享码（TSURU-MODS 导出 / 同步好友整合包）', tag: '联机', run: () => openShareModal() },
+    { label: '按正版玩家名获取 3D 皮肤', tag: '皮肤', run: () => openModal({ type: 'skin-fetch', width: '440px', username: '', busy: false, err: '' }) },
     { label: '实例 Mod 对比与同步器（左右对比 + 一键复制缺失 Mod）', tag: '工具', run: () => openDiffTool() },
     { label: 'P2P 联机房间（EasyTier 免管理员直连 + 公益中继测速）', tag: '联机', run: () => openP2pTool() },
     { label: '多服监控台（收藏服务器与导入 servers.dat）', tag: '联机', run: () => openServersModal() },
@@ -1446,6 +1459,161 @@ function renderModalBody(m) {
       <div class="row" style="justify-content:flex-end;gap:8px;margin-top:4px">
         <button class="btn-ghost" data-act="close-modal">稍后再说</button>
         <button class="btn-primary" data-act="apply-mod-updates" ${!sel.size || S.modUpdateApplying ? 'disabled' : ''}>${icon('download', 13)} ${S.modUpdateApplying ? '正在校验并更新...' : `更新所选 ${sel.size} 个模组`}</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'recipes') {
+    const inst = S.selectedInstance();
+    const list = S.starterRecipes || [];
+    const bp = S.batchProgress;
+    return `<div class="col" style="gap:13px;max-height:80vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('sparkles', 18)}</div>
+          <div>
+            <b style="font-size:16.5px">一键精选配方中心</b>
+            <div style="font-size:11.5px;color:var(--t3)">${inst ? `当前目标实例：${esc(inst.id)} (${esc(inst.loader)} · ${esc(inst.mc_version)}) · 4 线程并行极速装入` : '请先在下载页安装一个游戏实例'}</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      ${bp && S.recipeBusy ? `<div class="inset-card col" style="padding:10px 13px;gap:6px;border-color:color-mix(in srgb,var(--accent) 45%,transparent)">
+        <div class="row-between" style="font-size:12px">
+          <span>正在 4 线程并行安装配方：<b>${esc(bp.current || '...')}</b></span>
+          <span class="mono" style="color:var(--accent);font-weight:700">${bp.done} / ${bp.total} (成功 ${bp.ok})</span>
+        </div>
+        <div class="update-prog-track"><div class="update-prog-fill" style="width:${Math.round((bp.done / Math.max(1, bp.total)) * 100)}%"></div></div>
+      </div>` : ''}
+
+      ${list.length && !list[0].supported ? `<div class="inset-card row-between" style="padding:10px 13px;gap:10px;border-color:color-mix(in srgb,var(--warning) 45%,transparent)">
+        <span style="font-size:12px;color:var(--t2)">${esc(list[0].unsupported_hint)}</span>
+        <button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;flex-shrink:0" data-act="fps-open-loader">去装 Fabric</button>
+      </div>` : ''}
+
+      <div class="recipe-grid">
+        ${list.map((b) => {
+          const missing = (b.items || []).filter((x) => !x.installed);
+          const doneAll = b.supported && missing.length === 0;
+          return `<div class="recipe-card">
+            <div class="row-between">
+              <div class="row" style="gap:8px">
+                <div class="news-icon" style="width:32px;height:32px;border-radius:9px">${icon(b.icon || 'sparkles', 16)}</div>
+                <div>
+                  <b style="font-size:14px">${esc(b.title)}</b>
+                  <div style="font-size:10.5px;color:var(--t3)">${b.items.length - missing.length}/${b.items.length} 已就绪</div>
+                </div>
+              </div>
+              <span class="badge-accent" style="font-size:10px">${esc(b.badge)}</span>
+            </div>
+            <div style="font-size:11.5px;color:var(--t2);line-height:1.45">${esc(b.subtitle)}</div>
+            <div class="recipe-pill-list">
+              ${b.items.map((it) => `<span class="recipe-mod-chip ${it.installed ? 'installed' : ''}" title="${esc(it.desc)}">${it.installed ? '✓ ' : ''}${esc(it.name)}${it.kind === 'shader' ? ' (光影)' : ''}</span>`).join('')}
+            </div>
+            <div style="margin-top:auto;padding-top:4px">
+              <button class="${doneAll ? 'btn-ghost' : 'btn-primary'} btn-sm" style="width:100%;justify-content:center;min-height:32px;border-radius:999px" data-act="install-recipe-bundle" data-id="${esc(b.id)}" ${!b.supported || doneAll || S.recipeBusy ? 'disabled' : ''}>
+                ${doneAll ? '已全部装齐 ✓' : S.recipeBusy ? '安装中...' : `一键安装缺失 (${missing.length} 项)`}
+              </button>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'share-code') {
+    const inst = S.selectedInstance();
+    const valid = (S.instances || []).filter((i) => !i.is_broken);
+    const targetId = S.shareTargetInst || inst?.id || valid[0]?.id || '';
+    const tab = S.shareTab || 'export';
+    const exp = S.shareExportResult;
+    const prev = S.shareImportPreview;
+    const bp = S.batchProgress;
+
+    return `<div class="col" style="gap:13px;max-height:80vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('share2', 17)}</div>
+          <div>
+            <b style="font-size:16.5px">实例 Mod 分享码（TSURU-MODS）</b>
+            <div style="font-size:11.5px;color:var(--t3)">无需打包上传几百 MB 整合包，发一段文字码给好友即可 4 线程并行同步全部 Mod</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      <div class="seg-control" data-seg="share-tab" style="width:fit-content">
+        <div class="seg-thumb"></div>
+        <button class="seg-btn ${tab === 'export' ? 'active' : ''}" data-act="set-share-tab" data-val="export">导出当前实例分享码</button>
+        <button class="seg-btn ${tab === 'import' ? 'active' : ''}" data-act="set-share-tab" data-val="import">粘贴好友分享码同步</button>
+      </div>
+
+      ${tab === 'export' ? `
+        <div class="inset-card col" style="padding:14px;gap:10px">
+          <div class="row-between" style="flex-wrap:wrap;gap:8px">
+            <div>
+              <b style="font-size:13.5px">${inst ? `源实例：${esc(inst.id)}` : '暂无可用实例'}</b>
+              <div style="font-size:11.5px;color:var(--t3)">${inst ? `${esc(inst.loader)} · ${esc(inst.mc_version)} · ${inst.mod_count} 个模组` : '请先安装实例'}</div>
+            </div>
+            <button class="btn-primary btn-sm" style="min-height:34px;padding:0 16px;border-radius:999px" data-act="gen-share-code" ${!inst || S.shareExportBusy ? 'disabled' : ''}>
+              ${icon('share2', 13)} ${S.shareExportBusy ? '正在识别 Modrinth 指纹...' : '生成分享码'}
+            </button>
+          </div>
+          ${exp ? `
+            <div style="font-size:12px;color:var(--success);font-weight:600">✓ 已识别 ${exp.resolved_count} / ${exp.total_jars} 个 Modrinth 模组${exp.skipped_names.length ? `（跳过 ${exp.skipped_names.length} 个未收录本地 Mod）` : ''}</div>
+            <textarea class="glass-input mono" rows="4" readonly style="font-size:11.5px;word-break:break-all;user-select:all">${esc(exp.code)}</textarea>
+            <div class="row-between" style="flex-wrap:wrap;gap:6px">
+              <span style="font-size:11px;color:var(--t3)">提示：配合实验室「P2P 联机房间」发给好友，两步秒开黑！</span>
+              <button class="btn-primary btn-sm" style="min-height:32px;padding:0 14px;border-radius:999px" data-act="copy-text" data-text="${esc(exp.code)}" data-label="已复制实例 Mod 分享码">${icon('copy', 13)} 复制分享码</button>
+            </div>
+          ` : `<div style="font-size:12px;color:var(--t3);line-height:1.55">点击「生成分享码」将批量计算已启用模组的 SHA-1 指纹并压缩成极简 <code>TSURU-MODS-...</code> 文本码，方便直接发微信 / QQ / Discord。</div>`}
+        </div>
+      ` : `
+        <div class="inset-card col" style="padding:14px;gap:10px">
+          <div style="font-size:12px;font-weight:600;color:var(--t2)">粘贴好友发来的 <code>TSURU-MODS-...</code> 分享码</div>
+          <textarea class="glass-input mono" rows="3" placeholder="TSURU-MODS-eJw..." data-bind="shareImportInput" style="font-size:11.5px">${esc(S.shareImportInput || '')}</textarea>
+          ${prev ? (prev.valid ? `
+            <div class="inset-card col" style="padding:11px 13px;gap:7px;border-color:color-mix(in srgb,var(--success) 42%,transparent)">
+              <div class="row-between">
+                <b style="font-size:13.5px;color:var(--success)">✓ 解析成功：${esc(prev.name)}</b>
+                <span class="badge-accent">${esc(prev.loader)} · ${esc(prev.mc_version)} · ${prev.mod_count} 个 Mod</span>
+              </div>
+              <div class="recipe-pill-list" style="max-height:110px;overflow-y:auto">
+                ${(prev.mods || []).map((x) => `<span class="recipe-mod-chip">${esc(x.name)}</span>`).join('') || '<span style="font-size:11.5px;color:var(--t3)">该分享码不含模组（纯配置）</span>'}
+              </div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <span style="font-size:12px;font-weight:600">装入目标实例：</span>
+              <div class="flex-1" style="min-width:190px">
+                ${renderGlassDropdown({ id: 'share-target-dd', bindKey: 'shareTargetInst', value: targetId, variant: 'pill', width: '100%', options: valid.map((i) => ({ val: i.id, label: `${i.id} (${i.loader} ${i.mc_version})` })) })}
+              </div>
+              <button class="btn-primary btn-sm" style="min-height:34px;padding:0 16px;border-radius:999px" data-act="apply-share-code" ${!targetId || !prev.mods?.length || S.shareApplying ? 'disabled' : ''}>
+                ${icon('download', 13)} ${S.shareApplying ? '4 线程同步中...' : `同步全部 ${prev.mod_count} 个 Mod`}
+              </button>
+            </div>
+          ` : `<div style="font-size:12px;color:var(--danger)">✗ ${esc(prev.error || '分享码格式无效')}</div>`) : ''}
+          ${bp && S.shareApplying ? `<div class="col" style="gap:5px">
+            <div class="row-between" style="font-size:11.5px"><span>正在同步：${esc(bp.current || '...')}</span><span class="mono" style="color:var(--accent)">${bp.done}/${bp.total}</span></div>
+            <div class="update-prog-track"><div class="update-prog-fill" style="width:${Math.round((bp.done / Math.max(1, bp.total)) * 100)}%"></div></div>
+          </div>` : ''}
+        </div>
+      `}
+    </div>`;
+  }
+
+  if (m.type === 'skin-fetch') {
+    return `<div class="col" style="gap:12px">
+      <div class="row-between">
+        <div class="row" style="gap:9px"><div class="news-icon">${icon('skin', 16)}</div><b style="font-size:16px">按正版玩家名获取 3D 皮肤</b></div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div style="font-size:12px;color:var(--t3);line-height:1.5">输入任意 Minecraft Java 正版用户名（如 <code>Notch</code>、<code>Dream</code> 或好友 ID），将直接从 Mojang 官方服务器拉取皮肤并保存到本地皮肤库。</div>
+      <input class="glass-input" placeholder="输入正版用户名（3~16 位字母/数字/下划线）" value="${esc(m.username || '')}" data-mbind="username" />
+      ${m.err ? `<div style="font-size:12px;color:var(--danger)">${esc(m.err)}</div>` : ''}
+      <div class="row" style="justify-content:flex-end;margin-top:4px">
+        <button class="btn-ghost" data-act="close-modal">取消</button>
+        <button class="btn-primary" data-act="submit-skin-fetch" ${m.busy ? 'disabled' : ''}>${icon('download', 13)} ${m.busy ? '正在拉取...' : '获取并导入'}</button>
       </div>
     </div>`;
   }
@@ -2388,6 +2556,8 @@ document.addEventListener('click', async (ev) => {
         S.diffLeftId = val;
       } else if (key === 'diffRightId') {
         S.diffRightId = val;
+      } else if (key === 'shareTargetInst') {
+        S.shareTargetInst = val;
       }
       break;
     }
@@ -3536,6 +3706,98 @@ document.addEventListener('click', async (ev) => {
       }
       break;
     case 'open-storage-lens': openStorageLensModal(); break;
+    case 'open-recipes-modal': openRecipesModal(); break;
+    case 'install-recipe-bundle': {
+      const inst = S.selectedInstance();
+      if (!inst || S.recipeBusy) break;
+      const bundle = (S.starterRecipes || []).find((b) => b.id === id);
+      if (!bundle) break;
+      const missing = (bundle.items || []).filter((x) => !x.installed);
+      if (!missing.length) break;
+      S.recipeBusy = true;
+      S.batchProgress = { done: 0, total: missing.length, ok: 0, current: missing[0].name };
+      if (S.modal?.type === 'recipes') updateModalBody();
+      toast('info', `开始 4 线程并行安装「${bundle.title}」`, `共 ${missing.length} 项 → ${inst.id}`);
+      try {
+        const entries = missing.map((x) => ({ pid: x.project_id, vid: '', name: x.name, kind: x.kind || 'mod' }));
+        const [ok, total] = await invoke('apply_instance_share_code_cmd', { instanceId: inst.id, entries });
+        toast(ok === total ? 'success' : 'warn', `配方安装完成：${ok} / ${total}`, `已自动匹配 ${inst.loader} ${inst.mc_version}`);
+        await refreshLocal();
+        S.starterRecipes = await invoke('list_starter_recipes_cmd', { instanceId: inst.id }).catch(() => S.starterRecipes);
+        if (S.page === 'version-settings') loadVersionSettingsData(true);
+      } catch (e) {
+        toast('error', '配方安装失败', String(e));
+      } finally {
+        S.recipeBusy = false;
+        S.batchProgress = null;
+        if (S.modal?.type === 'recipes') updateModalBody();
+      }
+      break;
+    }
+    case 'open-share-modal': openShareModal(); break;
+    case 'set-share-tab':
+      S.shareTab = val;
+      if (S.modal?.type === 'share-code') updateModalBody();
+      break;
+    case 'gen-share-code': {
+      const inst = S.selectedInstance();
+      if (!inst || S.shareExportBusy) break;
+      S.shareExportBusy = true;
+      if (S.modal?.type === 'share-code') updateModalBody();
+      try {
+        S.shareExportResult = await invoke('export_instance_share_code_cmd', { instanceId: inst.id });
+        toast('success', '分享码已生成', `共打包 ${S.shareExportResult.resolved_count} 个 Modrinth 模组`);
+      } catch (e) {
+        toast('error', '生成分享码失败', String(e));
+      } finally {
+        S.shareExportBusy = false;
+        if (S.modal?.type === 'share-code') updateModalBody();
+      }
+      break;
+    }
+    case 'apply-share-code': {
+      const prev = S.shareImportPreview;
+      const valid = (S.instances || []).filter((i) => !i.is_broken);
+      const targetId = S.shareTargetInst || S.selectedInstance()?.id || valid[0]?.id || '';
+      if (!prev?.valid || !prev.mods?.length || !targetId || S.shareApplying) break;
+      S.shareApplying = true;
+      S.batchProgress = { done: 0, total: prev.mods.length, ok: 0, current: prev.mods[0].name };
+      if (S.modal?.type === 'share-code') updateModalBody();
+      toast('info', `正在 4 线程同步 ${prev.mods.length} 个模组`, `目标实例：${targetId}`);
+      try {
+        const [ok, total] = await invoke('apply_instance_share_code_cmd', { instanceId: targetId, entries: prev.mods });
+        toast(ok === total ? 'success' : 'warn', `好友模组同步完成：${ok} / ${total}`, `已装入实例 ${targetId}`);
+        await refreshLocal();
+        if (S.page === 'version-settings') loadVersionSettingsData(true);
+      } catch (e) {
+        toast('error', '同步分享码失败', String(e));
+      } finally {
+        S.shareApplying = false;
+        S.batchProgress = null;
+        if (S.modal?.type === 'share-code') updateModalBody();
+      }
+      break;
+    }
+    case 'open-skin-fetch':
+      openModal({ type: 'skin-fetch', width: '440px', username: '', busy: false, err: '' });
+      break;
+    case 'submit-skin-fetch':
+      if (S.modal?.type === 'skin-fetch' && !S.modal.busy) {
+        S.modal.busy = true; S.modal.err = ''; updateModalBody();
+        try {
+          const [cname, isSlim] = await invoke('fetch_skin_by_username_cmd', { username: S.modal.username || '' });
+          S.cfg.skin_slim = !!isSlim;
+          closeModal();
+          toast('success', `已导入正版玩家「${cname}」的皮肤`, isSlim ? 'Slim 纤细模型' : 'Classic 经典模型');
+          await refreshLocal();
+          const idx = S.skins.findIndex((s) => s.name.toLowerCase() === cname.toLowerCase());
+          if (idx >= 0) { S.selectedSkinIdx = idx; S.skinTab = 'saved'; }
+          if (S.page === 'skin') renderPage(false);
+        } catch (e) {
+          S.modal.busy = false; S.modal.err = String(e); updateModalBody();
+        }
+      }
+      break;
     case 'clean-old-logs':
       if (S.storageBusy) break;
       S.storageBusy = true;
@@ -4124,6 +4386,19 @@ async function openStorageLensModal() {
     if (S.modal?.type === 'storage-lens') updateModalBody();
   } catch (e) { toast('error', '存储分析失败', String(e)); }
 }
+async function openRecipesModal() {
+  const inst = S.selectedInstance();
+  S.starterRecipes = [];
+  openModal({ type: 'recipes', width: '720px' });
+  try {
+    S.starterRecipes = await invoke('list_starter_recipes_cmd', { instanceId: inst ? inst.id : '' });
+    if (S.modal?.type === 'recipes') updateModalBody();
+  } catch (e) { toast('error', '读取配方失败', String(e)); }
+}
+function openShareModal() {
+  S.shareTargetInst = S.selectedInstance()?.id || '';
+  openModal({ type: 'share-code', width: '640px' });
+}
 
 async function resolvePickerDeps(modal) {
   if (!modal || modal.type !== 'install-picker') return;
@@ -4447,6 +4722,19 @@ document.addEventListener('input', async (ev) => {
           const ref = document.querySelector('[data-bind="p2pInviteInput"]');
           if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
         }
+      } else if (k === 'shareImportInput') {
+        const trimmed = (v || '').trim();
+        if (!trimmed) {
+          S.shareImportPreview = null;
+        } else {
+          S.shareImportPreview = await invoke('preview_instance_share_code_cmd', { code: trimmed }).catch(() => null);
+        }
+        const pos = el.selectionStart;
+        if (S.modal?.type === 'share-code') {
+          updateModalBody();
+          const ref = document.querySelector('[data-bind="shareImportInput"]');
+          if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+        }
       } else if (k === 'logSearch') {
         const box = document.getElementById('live-log-box');
         if (box) box.innerHTML = renderLaunchLogLines(S);
@@ -4618,6 +4906,11 @@ async function setupListeners() {
     S.p2pDlProgress = payload;
     if (S.page === 'lab' && S.activeLabTool === 'p2p') renderPage(false);
   });
+  await listen('batch-progress', ({ payload }) => {
+    if (!payload) return;
+    S.batchProgress = payload;
+    if (S.modal?.type === 'recipes' || S.modal?.type === 'share-code') updateModalBody();
+  });
   await listen('launch-perf', ({ payload }) => {
     if (!payload) return;
     S.livePerf = payload;
@@ -4735,7 +5028,13 @@ async function boot() {
   const waitNet = cli.open_detail
     ? Promise.race([pRes, new Promise((r) => setTimeout(r, 4500))])
     : Promise.race([Promise.all([pNews, pRes]), new Promise((r) => setTimeout(r, 1500))]);
-  await Promise.all([pLocal, waitNet]);
+  await pLocal;
+  if (cli.open_telemetry) openTelemetryModal();
+  if (cli.open_fps_doctor) openFpsDoctorModal();
+  if (cli.open_storage) openStorageLensModal();
+  if (cli.open_recipes) openRecipesModal();
+  if (cli.open_share) openShareModal();
+  await waitNet;
   if (S.page === 'version-settings') await loadVersionSettingsData();
   if (S.page === 'lab' && S.activeLabTool === 'nbt' && !S.nbtResult && S.worlds?.length) {
     S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: `${S.worlds[0].path}\\level.dat` }).catch(() => null);
@@ -4754,9 +5053,6 @@ async function boot() {
     }
     renderPage(false);
   }
-  if (cli.open_telemetry) await openTelemetryModal();
-  if (cli.open_fps_doctor) await openFpsDoctorModal();
-  if (cli.open_storage) await openStorageLensModal();
   if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id, S.modrinthHits[0].author || '');
   finishSplash();
   if (cli.launch_version) {

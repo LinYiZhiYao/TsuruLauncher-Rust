@@ -21,6 +21,9 @@ use crate::core::parity_services::{
 };
 use crate::core::quiz::{self, ExamPaper, PythonRunResult, QuizBank, QuizProgress};
 use crate::core::server_ping::{self, SavedServer, ServerStatus};
+use crate::core::share_code::{
+    self, ShareCodePreview, ShareExportResult, ShareModEntry, StarterRecipeBundle,
+};
 use crate::core::skin;
 use crate::core::storage::{self, StorageReport};
 use crate::core::telemetry::{self, TelemetryReport};
@@ -60,6 +63,8 @@ pub struct CliBootstrap {
     pub open_telemetry: bool,
     pub open_fps_doctor: bool,
     pub open_storage: bool,
+    pub open_recipes: bool,
+    pub open_share: bool,
     pub privacy: bool,
     pub launch_version: Option<String>,
     pub screenshot_path: Option<String>,
@@ -2134,19 +2139,23 @@ pub async fn run_fps_doctor_cmd(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct BatchProgressPayload {
+    pub done: usize,
+    pub total: usize,
+    pub ok: usize,
+    pub current: String,
+}
+
 #[tauri::command]
 pub async fn install_opt_mods_batch_cmd(
     instance_id: String,
     project_ids: Vec<String>,
     kind: Option<String>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(usize, usize), String> {
-    let pk = match kind.as_deref().unwrap_or("mod").to_ascii_lowercase().as_str() {
-        "resourcepack" => ProjectKind::ResourcePack,
-        "datapack" => ProjectKind::Datapack,
-        "shader" => ProjectKind::Shader,
-        _ => ProjectKind::Mod,
-    };
+    let pk = share_code::parse_project_kind(kind.as_deref().unwrap_or("mod"));
     let (gdir, mc_ver, loader_name, prefer_mcim, custom_api) = {
         let g = state.cfg.lock().unwrap();
         let mc_dir = PathBuf::from(&g.game_path);
@@ -2163,22 +2172,32 @@ pub async fn install_opt_mods_batch_cmd(
         )
     };
     let total = project_ids.len();
-    let mut ok = 0usize;
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut set = tokio::task::JoinSet::new();
     for pid in project_ids {
-        if modrinth::install_latest_file(
-            &pid,
-            pk,
-            &gdir,
-            prefer_mcim,
-            &custom_api,
-            &mc_ver,
-            &loader_name,
-        )
-        .await
-        .is_ok()
-        {
-            ok += 1;
-        }
+        let permit = Arc::clone(&sem);
+        let gd = gdir.clone();
+        let mv = mc_ver.clone();
+        let ld = loader_name.clone();
+        let capi = custom_api.clone();
+        set.spawn(async move {
+            let _p = permit.acquire_owned().await.ok();
+            let res = modrinth::install_latest_file(&pid, pk, &gd, prefer_mcim, &capi, &mv, &ld).await;
+            (pid, res.is_ok())
+        });
+    }
+    let mut done = 0usize;
+    let mut ok = 0usize;
+    while let Some(joined) = set.join_next().await {
+        done += 1;
+        let current = match joined {
+            Ok((pid, success)) => {
+                if success { ok += 1; }
+                pid
+            }
+            Err(_) => String::new(),
+        };
+        let _ = app.emit("batch-progress", BatchProgressPayload { done, total, ok, current });
     }
     Ok((ok, total))
 }
@@ -2405,4 +2424,134 @@ pub async fn apply_selected_mod_updates_cmd(
         (resolve_game_dir(&g, &instance_id).join("mods"), g.prefer_mcim_mirror)
     };
     parity_services::apply_selected_mod_updates(&mods_dir, items, prefer_mcim).await
+}
+
+// ── 15. V1.7 PACK: INSTANCE SHARE CODES, STARTER RECIPES, SKIN BY USERNAME ───
+
+#[tauri::command]
+pub async fn export_instance_share_code_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<ShareExportResult, String> {
+    let (mc_ver, loader, ram_mb, mods_dir, prefer_mcim) = {
+        let g = state.cfg.lock().unwrap();
+        let mc_dir = PathBuf::from(&g.game_path);
+        let inst = minecraft::scan_local_instances(&mc_dir)
+            .into_iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .ok_or_else(|| format!("未找到有效实例 {}", instance_id))?;
+        let prof = config::load_instance_profile(&inst.version_dir);
+        let ram = if prof.custom_memory { prof.max_ram_mb } else { g.max_ram_mb };
+        (
+            inst.mc_version,
+            inst.loader,
+            ram,
+            resolve_game_dir(&g, &inst.id).join("mods"),
+            g.prefer_mcim_mirror,
+        )
+    };
+    share_code::export_instance_share_code(&instance_id, &mc_ver, &loader, ram_mb, &mods_dir, prefer_mcim).await
+}
+
+#[tauri::command]
+pub fn preview_instance_share_code_cmd(code: String) -> ShareCodePreview {
+    share_code::preview_share_code(&code)
+}
+
+#[tauri::command]
+pub async fn apply_instance_share_code_cmd(
+    instance_id: String,
+    entries: Vec<ShareModEntry>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(usize, usize), String> {
+    let (gdir, mc_ver, loader_name, prefer_mcim, custom_api) = {
+        let g = state.cfg.lock().unwrap();
+        let mc_dir = PathBuf::from(&g.game_path);
+        let inst = minecraft::scan_local_instances(&mc_dir)
+            .into_iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .ok_or_else(|| format!("未找到目标实例 {}", instance_id))?;
+        (
+            resolve_game_dir(&g, &inst.id),
+            inst.mc_version,
+            inst.loader.to_ascii_lowercase(),
+            g.prefer_mcim_mirror,
+            g.modrinth_api_url.clone(),
+        )
+    };
+    let total = entries.len();
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut set = tokio::task::JoinSet::new();
+    for entry in entries {
+        let permit = Arc::clone(&sem);
+        let gd = gdir.clone();
+        let mv = mc_ver.clone();
+        let ld = loader_name.clone();
+        let capi = custom_api.clone();
+        set.spawn(async move {
+            let _p = permit.acquire_owned().await.ok();
+            let pk = share_code::parse_project_kind(&entry.kind);
+            // Try exact pinned version first if provided, fallback to latest compatible project_id
+            let exact_ok = if !entry.vid.trim().is_empty() {
+                let vref = format!("ver:{}", entry.vid.trim());
+                modrinth::install_latest_file(&vref, pk, &gd, prefer_mcim, &capi, &mv, &ld)
+                    .await
+                    .is_ok()
+            } else {
+                false
+            };
+            let ok = if exact_ok {
+                true
+            } else {
+                modrinth::install_latest_file(&entry.pid, pk, &gd, prefer_mcim, &capi, &mv, &ld)
+                    .await
+                    .is_ok()
+            };
+            (entry.name, ok)
+        });
+    }
+    let mut done = 0usize;
+    let mut ok = 0usize;
+    while let Some(joined) = set.join_next().await {
+        done += 1;
+        let current = match joined {
+            Ok((name, success)) => {
+                if success { ok += 1; }
+                name
+            }
+            Err(_) => String::new(),
+        };
+        let _ = app.emit("batch-progress", BatchProgressPayload { done, total, ok, current });
+    }
+    Ok((ok, total))
+}
+
+#[tauri::command]
+pub async fn list_starter_recipes_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<StarterRecipeBundle>, String> {
+    let cfg = state.cfg.lock().unwrap().clone();
+    tokio::task::spawn_blocking(move || {
+        let mc_dir = PathBuf::from(&cfg.game_path);
+        let instances = minecraft::scan_local_instances(&mc_dir);
+        let inst = instances
+            .iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .or_else(|| instances.iter().find(|i| !i.is_broken));
+        let (loader, gdir) = if let Some(i) = inst {
+            (i.loader.clone(), resolve_game_dir(&cfg, &i.id))
+        } else {
+            ("Vanilla".into(), mc_dir)
+        };
+        share_code::list_starter_recipes(&loader, &gdir)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn fetch_skin_by_username_cmd(username: String) -> Result<(String, bool), String> {
+    skin::fetch_skin_by_username(&username).await
 }

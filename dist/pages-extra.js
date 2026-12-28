@@ -66,6 +66,7 @@ export function renderSkin(S) {
         </div>
       </div>
       <div class="row" style="flex-wrap:wrap">
+        <button class="btn-ghost" data-act="open-skin-fetch" title="输入任意正版 Minecraft 玩家名实时拉取 3D 皮肤">${icon('search', 13)} 按玩家名获取</button>
         <button class="btn-ghost" data-act="sync-skin">${icon('refresh', 13)} 同步账号皮肤</button>
         <button class="btn-primary" style="padding:7px 15px;font-size:12.5px" data-act="import-skin">${icon('plus', 14)} 创建皮肤</button>
       </div>
@@ -458,6 +459,8 @@ export function renderVsTabBody(S) {
           ${sub === 'mods' && S.mods.length ? `<div class="search-box sm pill" style="width:190px"><span style="color:var(--t3);display:flex">${icon('search', 13)}</span><input placeholder="搜索模组…" value="${esc(S.vsModSearch || '')}" data-bind="vsModSearch" /></div>` : ''}
         </div>
         <div class="row" style="flex-wrap:wrap">
+          ${sub === 'mods' ? `<button class="btn-ghost active" data-act="open-recipes-modal" title="一键安装高帧电竞 / 光影 / 生电 / QoL 精选包">${icon('sparkles', 13)} 一键配方</button>` : ''}
+          ${sub === 'mods' ? `<button class="btn-ghost" data-act="open-share-modal" title="导出或同步 TSURU-MODS 好友分享码">${icon('share2', 13)} 分享码</button>` : ''}
           ${sub === 'mods' && !S.vsBisect ? `<button class="btn-ghost" data-act="bisect-start" title="整合包一启就崩？二分法 O(log N) 精准定位崩溃 Mod">${icon('gitBranch', 13)} 二分排查</button>` : ''}
           ${sub === 'mods' ? `<button class="btn-ghost" data-act="audit-mods" ${S.vsModAuditing ? 'disabled' : ''}>${icon('shield', 13)} ${S.vsModAuditing ? '体检中...' : '冲突体检'}</button>` : ''}
           ${sub === 'mods' ? `<button class="btn-ghost" data-act="check-mod-updates" ${S.modUpdating ? 'disabled' : ''}>${icon('refresh', 13)} ${S.modUpdating ? '检查更新中...' : '检查 Mod 更新'}</button>` : ''}

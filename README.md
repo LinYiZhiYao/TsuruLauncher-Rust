@@ -76,15 +76,19 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![版本设置](docs/screenshots/version-settings.png)
 
-**资源站 & 批量安装购物袋** — Modrinth / CurseForge + 国内 MCIM 镜像，3 列紧凑卡片 +「热门 / 最新」双精选区块，支持 **`+ 清单` 批量安装购物袋**（选多个 Mod/材质/光影一键装入当前实例）、版本自动高亮「✓ 匹配当前实例」、图库灯箱全屏浏览与右侧 18 类别 **X+Y 双轴斜向滑动筛选芯片**
+**资源站 & 一键精选配方中心** — Modrinth / CurseForge + 国内 MCIM 镜像，3 列紧凑卡片 +「热门 / 最新」双精选区块，支持 **0ms LRU 内存缓存**、**`+ 清单` 批量安装购物袋**、**4 套一键精选配方（高帧电竞 / 电影光影 / 生电红石 / 原版 QoL）** 4 线程并行装入、版本自动高亮「✓ 匹配当前实例」、图库灯箱全屏浏览与右侧 18 类别 **X+Y 双轴斜向滑动筛选芯片**
 
 ![资源站](docs/screenshots/resources.png)
+
+**一键精选配方中心（曜石黑 · 深色）** — 按当前实例加载器（Fabric/Quilt 或 Forge/NeoForge）自动适配精选模组与光影配方，实时检测已装状态并支持 4 线程并行一键补齐
+
+![一键精选配方中心](docs/screenshots/recipes-dark.png)
 
 **实例库** — 分段胶囊筛选、搜索过滤、一键克隆 / 快捷方式 / 加载器 / 设置 / 启动，以及全毛玻璃创建实例向导
 
 ![实例库](docs/screenshots/download.png)
 
-**皮肤选择器** — Three.js WebGL 3D 角色实时预览（支持拖动旋转、正背面切换、Slim/Classic 切换、64×64 PNG 拖放导入与正版账号上传同步）
+**皮肤选择器** — Three.js WebGL 3D 角色实时预览（支持拖动旋转、正背面切换、Slim/Classic 切换、64×64 PNG 拖放导入、**按正版玩家名一键拉取 3D 皮肤**与正版账号上传同步）
 
 ![皮肤选择器](docs/screenshots/skin.png)
 
@@ -180,11 +184,11 @@ TsuruLauncher-Rust/
 │   ├── assets/                    内置 9 套官方默认皮肤与 620 题 NCRE Python 题库
 │   └── src/
 │       ├── main.rs                Tauri 入口、CLI 参数解析与全局文件拖放监听
-│       ├── commands.rs            112 项前后端 IPC 命令桥接与无损窗口截图命令
+│       ├── commands.rs            117 项前后端 IPC 命令桥接与无损窗口截图命令
 │       └── core/                  auth / dpapi / config / minecraft / mojang / loader /
 │                                  modrinth / mods / bisect / game_options / world_tools /
-│                                  nbt / p2p / fps_doctor / telemetry / storage / updater / skin /
-│                                  java / crash / server_ping / quiz / ai_tools / parity_services / win_dialog
+│                                  nbt / p2p / fps_doctor / telemetry / storage / share_code / updater /
+│                                  skin / java / crash / server_ping / quiz / ai_tools / parity_services / win_dialog
 └── docs/screenshots/              README 实机验收截图
 ```
 
@@ -196,7 +200,11 @@ TsuruLauncher-Rust/
 - **50 项前后端实测 Bug 彻底清零**：
   - **Rust 后端**：补齐 Quilt / NeoForge 完整加载器安装与 Forge / OptiFine CLI 自动安装；修复 Forge 1.17+ `--add-opens` 参数去重崩溃、MC ≤ 1.12.2 重复参数与 `--server/--port` 直连、Java 21~23 分代 ZGC 版本判断、`assets/objects` 24 路并发拉取与库 SHA-1 校验、3000 行滑动窗口防卡死日志流与 GBK 防崩；`ShellExecuteW` 原生打开链接修复微软 OAuth `&` 截断；PowerShell 对话框全量 UTF-8 修复中文路径乱码；`.mrpack` 导入导出 Zip Slip 严格拦截与加载器依赖写入；128×128 高清皮肤缩略图 UV 缩放；Modrinth `/versions?ids` 批量拉取最新 40 版本提速 30 倍（根治 MCIM 大项目详情超时空白）与完整 CurseForge 详情页支持；Mojang / BMCLAPI 版本清单双源并发竞速 + 磁盘离线缓存；版本目录 `WalkDir` 深度扩容至 6 层自动发现官方内置 Java 运行时。
   - **前端全页面**：修复 Modrinth 一键安装 `primary_file_url`、崩溃日志 `explanation`/`fix_hint`、NCRE 620 题统计/真题筛选/Fisher-Yates 真乱序/自动判题、最近世界存档字段、AI 工具本地版本号、模组大小与版本显示、版本设置真正按实例独立持久化、下载失败任务真实重试、安装进度与后台配置实时事件同步、弹窗缩放态 FLIP 滑块像素级对齐、滚轮惯性与拖动滚动条冲突。
-- **20 大重磅旗舰创新功能**：
+- **24 大重磅旗舰创新功能**：
+  - **实例 Mod 轻量化分享码（`TSURU-MODS-...`）**：免打包上传几百 MB 整合包！单次批量识别已装模组 SHA-1 指纹并 Deflate 压缩成极简文本码，发微信/QQ/Discord 给好友粘贴即可 4 线程并发同步完全一致的 Mod 组合（配合 EasyTier P2P 联机房间，两步零门槛开黑）。
+  - **一键精选配方中心（Starter Recipes）**：内置「极致高帧电竞」「电影级光影画质」「生电红石效率」「原版增强 QoL」4 套精选方案，按当前实例加载器（Fabric/Quilt 或 Forge/NeoForge）自动适配并实时检测已装状态，4 线程并发极速装齐。
+  - **按正版玩家名一键拉取 3D 皮肤**：皮肤选择器输入任意 Minecraft Java 正版用户名即从 Mojang 官方接口拉取皮肤纹理并直接载入 Three.js 3D 预览与本地皮肤库。
+  - **4 线程并行批量安装 + 实时进度事件流**：购物袋、FPS Doctor 优化全家桶、精选配方与好友分享码全面升级 4 路异步并发下载并实时推送进度条。
   - **Apple 风格磁盘空间透视镜（Storage Lens）**：并发扫描 `.minecraft` 与所有版本目录，用多色分段空间条与实例体积排行榜清晰展示模组/存档/材质/运行库/备份/日志占用，一键清理旧日志、崩溃报告与缓存瘦身。
   - **AI 脱敏崩溃诊断提问包 & 最新崩溃一键加载**：崩溃弹窗与实验室一键读取实例最新 `crash-reports` / `latest.log`，自动脱敏 Windows 用户名与 `--accessToken`，打包实例环境、显卡、启用模组与精炼堆栈生成高信噪比 Markdown 提问包，一键复制直贴 ChatGPT / Claude / DeepSeek。
   - **Mod 可视化更新预览与勾选升级**：单次 SHA-1 批量拉取 Modrinth 可更新列表，弹窗逐条呈现 `旧版 → 新版` 与更新日志摘要，支持自由勾选、升级前自动备份旧 JAR 至 `mods/.backup/` 并做 SHA-1 校验原子替换。

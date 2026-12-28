@@ -670,6 +670,7 @@ export function renderResources(S) {
           <div id="res-src-sub" style="font-size:11.5px;color:var(--t3);margin-top:2px">当前内容源：${S.resourceSource === 'curseforge' ? 'CurseForge' : `Modrinth (${mirrorTxt})`}</div>
         </div>
         <div class="row" style="gap:8px">
+          <button class="btn-ghost active" data-act="open-recipes-modal" title="高帧电竞 / 电影光影 / 生电红石 / QoL 一键配方包">${icon('sparkles', 14)} 一键配方</button>
           <button class="btn-ghost" id="res-mirror-btn" data-act="toggle-mcim">${icon('globe', 14)} ${mirrorTxt}</button>
           <button class="btn-ghost" data-act="search-resources" data-force="1">${icon('refresh', 13)} 刷新</button>
         </div>
@@ -1024,7 +1025,8 @@ export function renderDownload(S) {
   return `<div class="page-pad">
     <div class="page-header-row">
       <div><div class="page-h1">实例库</div><div class="page-sub">管理已安装的游戏版本，或创建并安装新的实例与加载器</div></div>
-      <div class="row">
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn-ghost" data-act="open-share-modal" title="一键导出或导入好友的紧凑 Mod 分享码">${icon('share2', 14)} Mod 分享码</button>
         <button class="btn-ghost" data-act="nav" data-page="downloads">${icon('download', 14)} 下载进度</button>
         <button class="btn-ghost" data-act="refresh-local">${icon('refresh', 14)} 刷新</button>
         <button class="btn-primary" data-act="open-create-wizard">${icon('plus', 14)} 创建实例</button>

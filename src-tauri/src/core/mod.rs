@@ -19,6 +19,7 @@ pub mod p2p;
 pub mod parity_services;
 pub mod quiz;
 pub mod server_ping;
+pub mod share_code;
 pub mod skin;
 pub mod storage;
 pub mod telemetry;

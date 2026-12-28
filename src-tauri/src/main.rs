@@ -44,6 +44,8 @@ fn parse_cli() -> CliBootstrap {
             "--open-telemetry" => cli.open_telemetry = true,
             "--open-fps-doctor" => cli.open_fps_doctor = true,
             "--open-storage" => cli.open_storage = true,
+            "--open-recipes" => cli.open_recipes = true,
+            "--open-share" => cli.open_share = true,
             "--privacy" => cli.privacy = true,
             "--vs-tab" if i + 1 < args.len() => {
                 cli.vs_tab = Some(args[i + 1].clone());
@@ -274,6 +276,11 @@ fn main() {
             commands::build_ai_crash_prompt_cmd,
             commands::preview_mod_updates_cmd,
             commands::apply_selected_mod_updates_cmd,
+            commands::export_instance_share_code_cmd,
+            commands::preview_instance_share_code_cmd,
+            commands::apply_instance_share_code_cmd,
+            commands::list_starter_recipes_cmd,
+            commands::fetch_skin_by_username_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");
