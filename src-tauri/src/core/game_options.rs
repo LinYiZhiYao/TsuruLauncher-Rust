@@ -271,3 +271,43 @@ pub fn save_game_options(game_dir: &Path, dto: &GameOptionsDto, write_sodium: bo
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn lossless_options_and_sodium_roundtrip() {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = PathBuf::from(std::env::temp_dir()).join(format!("tsuru_opts_{}", ts));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("options.txt"),
+            "renderDistance:16\nkey_key.jump:key.keyboard.space\ngamma:0.5\n",
+        )
+        .unwrap();
+
+        let mut dto = load_game_options(&dir);
+        assert!(dto.options_exists);
+        assert_eq!(dto.render_distance, 16);
+        dto.render_distance = 10;
+        dto.gamma = 10.0;
+        dto.fov_degrees = 90;
+        dto.sodium_entity_culling = true;
+        save_game_options(&dir, &dto, true).unwrap();
+
+        let raw = fs::read_to_string(dir.join("options.txt")).unwrap();
+        assert!(raw.contains("key_key.jump:key.keyboard.space"), "must preserve unknown keybinds");
+        assert!(raw.contains("renderDistance:10"));
+        assert!(raw.contains("gamma:10.0"));
+
+        let reloaded = load_game_options(&dir);
+        assert_eq!(reloaded.render_distance, 10);
+        assert_eq!(reloaded.fov_degrees, 90);
+        assert!(reloaded.has_sodium);
+        assert!(reloaded.sodium_entity_culling);
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

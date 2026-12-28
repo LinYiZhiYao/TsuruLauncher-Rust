@@ -80,6 +80,7 @@ const S = {
   homeUndoStack: [],
   statusText: '准备就绪',
   runningPid: null,
+  livePerf: null,
   launchLogs: [],
   logSearch: '',
   logErrorOnly: false,
@@ -115,6 +116,11 @@ const S = {
   vsWorldBackups: [],
   vsWorldBackingUp: null,
   vsScreenshots: [],
+  vsRichPacks: [],
+  vsConfigFiles: [],
+  vsCfgSearch: '',
+  vsActiveCfgPath: '',
+  vsActiveCfgText: '',
   vsSelectorSearch: '',
   vsSelectorFilter: 'all',
   modUpdating: false,
@@ -156,6 +162,8 @@ const S = {
   detailVerFilter: '',
   detailLoaderFilter: '',
   detailShowAllVers: false,
+  resCart: [],
+  cartInstalling: false,
 
   // Download / Wizard / Queue
   instanceFilter: 'all',
@@ -209,11 +217,23 @@ const S = {
   p2pHostPort: '25565',
   p2pGuestPort: '25565',
   p2pRelayUrl: 'tcp://public.easytier.top:11010',
+  p2pBackupRelay: '',
+  p2pRelayProbes: [],
+  p2pBenching: false,
   p2pInviteInput: '',
+  p2pInvitePreview: null,
   p2pLanWorlds: [],
   p2pScanningLan: false,
   p2pDownloading: false,
   p2pDlProgress: null,
+  diffLeftId: '',
+  diffRightId: '',
+  diffReport: null,
+  challengeOffset: 0,
+  challengeDone: false,
+  telemetryReport: null,
+  fpsDoctorReport: null,
+  fpsInstallingMods: false,
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
@@ -387,7 +407,17 @@ function renderTopbar() {
   const canFwd = S.navCursor + 1 < S.navHistory.length;
   const activeDls = S.downloadTasks.filter((t) => !t.done).length;
   const runDot = S.runningPid ? 'var(--success)' : 'var(--t4)';
-  const runLabel = S.runningPid ? (en ? `Running (PID ${S.runningPid})` : `正在运行 (PID ${S.runningPid})`) : (en ? 'No Running Instances' : '没有运行中的实例');
+  let runLabel = en ? 'No Running Instances' : '没有运行中的实例';
+  if (S.runningPid) {
+    const p = S.livePerf;
+    if (p && p.pid === S.runningPid) {
+      const gb = (p.rss_mb / 1024).toFixed(1);
+      const mins = Math.floor((p.uptime_secs || 0) / 60);
+      runLabel = `${trunc(p.instance_id, 14)} · ${gb} GB · ${Math.round(p.cpu_pct || 0)}% CPU · ${mins}m`;
+    } else {
+      runLabel = en ? `Running (PID ${S.runningPid})` : `正在运行 (PID ${S.runningPid})`;
+    }
+  }
 
   document.getElementById('topbar').innerHTML = `
     <div class="brand-group" data-tauri-drag-region>
@@ -411,10 +441,11 @@ function renderTopbar() {
         <button class="chrome-btn" data-act="toggle-notifs" title="通知中心">${icon('bell', 15)}</button>
         ${S.unreadNotifs ? '<span class="bell-dot"></span>' : ''}
       </div>
-      <button class="btn-ghost topbar-pill" data-act="nav" data-page="logs">
-        <span style="width:7px;height:7px;border-radius:50%;background:${runDot};display:inline-block"></span>
+      <button class="btn-ghost topbar-pill ${S.runningPid ? 'active' : ''}" data-act="nav" data-page="logs" title="点击查看实时启动日志">
+        <span style="width:7px;height:7px;border-radius:50%;background:${runDot};display:inline-block;${S.runningPid ? 'box-shadow:0 0 8px var(--success)' : ''}"></span>
         <span>${esc(runLabel)}</span>
       </button>
+      ${S.runningPid ? `<button class="btn-danger topbar-pill" style="padding:0 9px;min-height:28px;font-size:11.5px;border-radius:999px" data-act="kill-live-proc" title="强制结束卡死的游戏进程">${icon('stopCircle', 12)} 强杀</button>` : ''}
       <button class="chrome-btn" data-act="win-min" title="最小化">${icon('minimize', 13)}</button>
       <button class="chrome-btn" data-act="win-max" title="最大化 / 还原">${icon('maximize', 12)}</button>
       <button class="chrome-btn close-btn" data-act="win-close" title="关闭">${icon('close', 13)}</button>
@@ -678,8 +709,11 @@ function buildPaletteItems() {
     { label: '皮肤选择器（3D Three.js 预览与上传）', tag: '页面', run: () => navigate('skin') },
     { label: '版本设置（6 标签页实例配置）', tag: '页面', run: () => navigate('version-settings') },
     { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
-    { label: '实验室（10 大离线工具 + NCRE + NBT + P2P 联机）', tag: '页面', run: () => navigate('lab') },
-    { label: 'P2P 联机房间（EasyTier 免管理员直连）', tag: '联机', run: () => openP2pTool() },
+    { label: '实验室（11 大离线工具 + NCRE + NBT + P2P 联机 + 实例对比）', tag: '页面', run: () => navigate('lab') },
+    { label: '帧率体检与硬件智能优化（自动评分 + 一键补齐优化全家桶）', tag: '优化', run: () => openFpsDoctorModal() },
+    { label: '游玩热力图与 10 项成就洞察（近 16 周游玩曲线）', tag: '洞察', run: () => openTelemetryModal() },
+    { label: '实例 Mod 对比与同步器（左右对比 + 一键复制缺失 Mod）', tag: '工具', run: () => openDiffTool() },
+    { label: 'P2P 联机房间（EasyTier 免管理员直连 + 公益中继测速）', tag: '联机', run: () => openP2pTool() },
     { label: '多服监控台（收藏服务器与导入 servers.dat）', tag: '联机', run: () => openServersModal() },
     { label: '游戏设置可视化调优（options.txt / Sodium / 超限夜视）', tag: '优化', run: () => { S.vsTab = 'options'; navigate('version-settings'); loadVersionSettingsData(true); } },
     { label: 'Mod 二分排查助手（快速定位崩溃 Mod）', tag: '排障', run: () => { S.vsTab = 'mods'; S.vsContentSub = 'mods'; navigate('version-settings'); loadVersionSettingsData(true); } },
@@ -1099,6 +1133,182 @@ function renderModalBody(m) {
       </div>
     </div>`;
   }
+
+  if (m.type === 'gallery-lightbox') {
+    const list = m.items || [];
+    const idx = Math.max(0, Math.min(list.length - 1, m.idx || 0));
+    const cur = list[idx] || {};
+    return `<div class="col" style="gap:12px">
+      <div class="row-between">
+        <div class="truncate">
+          <b style="font-size:15.5px">${esc(cur.title || `图库截图 ${idx + 1}`)}</b>
+          <div style="font-size:11.5px;color:var(--t3)">${idx + 1} / ${list.length}${cur.description ? ` · ${esc(trunc(cur.description, 80))}` : ''}</div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div style="border-radius:14px;overflow:hidden;background:rgba(8,12,20,0.68);border:1px solid var(--glass-border);display:flex;align-items:center;justify-content:center;max-height:62vh">
+        ${cur.url ? `<img src="${esc(cur.url)}" alt="${esc(cur.title || '')}" style="max-width:100%;max-height:62vh;object-fit:contain;display:block" />` : '<div style="padding:48px;color:var(--t3)">暂无图片</div>'}
+      </div>
+      <div class="row-between">
+        <div class="row" style="gap:6px">
+          <button class="btn-ghost btn-sm" data-act="gal-prev" ${list.length <= 1 ? 'disabled' : ''}>${icon('arrowLeft', 13)} 上一张</button>
+          <button class="btn-ghost btn-sm" data-act="gal-next" ${list.length <= 1 ? 'disabled' : ''}>下一张 ${icon('arrowRight', 13)}</button>
+        </div>
+        ${cur.url ? `<button class="btn-ghost btn-sm" data-act="open-url" data-url="${esc(cur.url)}">${icon('external', 12)} 浏览器看原图</button>` : ''}
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'telemetry') {
+    const r = S.telemetryReport;
+    if (!r) {
+      return `<div class="col" style="gap:12px;padding:12px 0;align-items:center">
+        <div class="row-between" style="width:100%"><b style="font-size:16.5px">游玩热力图与成就洞察</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
+        <div style="padding:36px;color:var(--t3);font-size:13px">正在聚合近 30 周游玩轨迹与成就数据...</div>
+      </div>`;
+    }
+    const fmtDur = (sec) => {
+      const s = Number(sec) || 0;
+      if (s < 60) return `${s}s`;
+      const h = Math.floor(s / 3600);
+      const mn = Math.floor((s % 3600) / 60);
+      return h > 0 ? `${h}h ${mn}m` : `${mn} min`;
+    };
+    const cells = (r.heatmap || []).map((d) =>
+      `<div class="hm-cell lv-${d.level || 0}" title="${esc(d.date)} · ${d.minutes} 分钟 (${d.sessions} 次启动)"></div>`
+    ).join('');
+    return `<div class="col" style="gap:14px;max-height:78vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('award', 18)}</div>
+          <div>
+            <b style="font-size:16.5px">游玩热力图与成就洞察</b>
+            <div style="font-size:11.5px;color:var(--t3)">近 30 周真实游玩活跃度 · 已解锁 ${r.unlocked_achievements} / ${r.total_achievements} 项成就</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      <div style="display:grid;grid-template-columns:repeat(4,1fr);gap:8px">
+        <div class="inset-card" style="padding:10px 12px"><div style="font-size:11px;color:var(--t3)">累计游玩</div><div style="font-size:16px;font-weight:800;margin-top:2px">${fmtDur(r.total_play_seconds)}</div></div>
+        <div class="inset-card" style="padding:10px 12px"><div style="font-size:11px;color:var(--t3)">连续打卡</div><div style="font-size:16px;font-weight:800;margin-top:2px;color:var(--accent)">${r.current_streak_days} 天 <span style="font-size:10.5px;font-weight:500;color:var(--t3)">最高 ${r.longest_streak_days}</span></div></div>
+        <div class="inset-card" style="padding:10px 12px"><div style="font-size:11px;color:var(--t3)">最长单次</div><div style="font-size:16px;font-weight:800;margin-top:2px">${fmtDur(r.longest_session_secs)}</div></div>
+        <div class="inset-card" style="padding:10px 12px"><div style="font-size:11px;color:var(--t3)">峰值内存 / 崩溃</div><div style="font-size:16px;font-weight:800;margin-top:2px">${r.peak_ram_mb ? `${(r.peak_ram_mb / 1024).toFixed(1)}G` : '--'} <span style="font-size:11px;color:${r.crash_count ? 'var(--danger)' : 'var(--t3)'}">/ ${r.crash_count}次</span></div></div>
+      </div>
+
+      <div class="col" style="gap:6px">
+        <div class="row-between">
+          <span style="font-size:12.5px;font-weight:700">近 30 周游玩热力图</span>
+          <div class="row" style="gap:4px;font-size:10.5px;color:var(--t3)"><span>少</span><span class="hm-cell"></span><span class="hm-cell lv-1"></span><span class="hm-cell lv-2"></span><span class="hm-cell lv-3"></span><span class="hm-cell lv-4"></span><span>多</span></div>
+        </div>
+        <div class="heatmap-wrap"><div class="heatmap-grid">${cells}</div></div>
+      </div>
+
+      ${(r.instance_stats || []).length ? `<div class="col" style="gap:6px">
+        <span style="font-size:12.5px;font-weight:700">实例时长占比</span>
+        <div class="inset-card col" style="padding:10px 12px;gap:8px">
+          ${r.instance_stats.slice(0, 5).map((st) => `<div class="col" style="gap:4px">
+            <div class="row-between" style="font-size:12px">
+              <div class="row truncate" style="gap:6px"><b class="truncate">${esc(st.instance_id)}</b><span class="badge-neutral">${esc(st.loader)}</span></div>
+              <span class="mono" style="font-size:11.5px;color:var(--t2)">${fmtDur(st.total_secs)} (${Math.round(st.share_pct)}%)</span>
+            </div>
+            <div style="height:6px;border-radius:999px;background:var(--surface-pill);overflow:hidden"><div style="height:100%;width:${Math.max(4, Math.min(100, st.share_pct))}%;background:var(--accent);border-radius:999px"></div></div>
+          </div>`).join('')}
+        </div>
+      </div>` : ''}
+
+      <div class="col" style="gap:7px">
+        <div class="row-between"><span style="font-size:12.5px;font-weight:700">启动器成就墙 (${r.unlocked_achievements}/${r.total_achievements})</span></div>
+        <div class="ach-grid">
+          ${(r.achievements || []).map((a) => `<div class="ach-card ${a.unlocked ? 'unlocked' : ''}">
+            <div class="ach-ico">${icon(a.icon || 'award', 17)}</div>
+            <div class="flex-1" style="min-width:0">
+              <div class="row-between" style="gap:4px">
+                <b class="truncate" style="font-size:12.5px">${esc(a.title)}</b>
+                <span class="${a.unlocked ? 'badge-accent' : 'badge-neutral'}" style="font-size:9.5px;padding:1px 6px;flex-shrink:0">${esc(a.progress_label)}</span>
+              </div>
+              <div style="font-size:11px;color:var(--t3);margin-top:3px;line-height:1.4;word-break:break-word">${esc(a.desc)}</div>
+            </div>
+          </div>`).join('')}
+        </div>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'fps-doctor') {
+    const r = S.fpsDoctorReport;
+    if (!r) {
+      return `<div class="col" style="gap:12px;padding:12px 0;align-items:center">
+        <div class="row-between" style="width:100%"><b style="font-size:16.5px">帧率体检与硬件智能优化</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
+        <div style="padding:36px;color:var(--t3);font-size:13px">正在检测 CPU / 显卡 / 物理内存与当前实例优化配置...</div>
+      </div>`;
+    }
+    const radius = 42;
+    const circ = 2 * Math.PI * radius;
+    const offset = circ * (1 - Math.max(0, Math.min(100, r.score)) / 100);
+    const ringColor = r.score >= 85 ? 'var(--success)' : r.score >= 65 ? 'var(--accent)' : r.score >= 45 ? 'var(--warning)' : 'var(--danger)';
+    return `<div class="col" style="gap:14px;max-height:78vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('activity', 18)}</div>
+          <div>
+            <b style="font-size:16.5px">帧率体检与硬件智能优化</b>
+            <div style="font-size:11.5px;color:var(--t3)">当前诊断实例：${esc(r.instance_id)} (${esc(r.loader)} · ${esc(r.mc_version)})</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      <div class="inset-card row" style="padding:14px 16px;gap:16px">
+        <div class="fps-ring-box">
+          <svg width="104" height="104" viewBox="0 0 104 104">
+            <circle cx="52" cy="52" r="${radius}" fill="none" stroke="var(--surface-pill)" stroke-width="8" />
+            <circle cx="52" cy="52" r="${radius}" fill="none" stroke="${ringColor}" stroke-width="8" stroke-linecap="round"
+              stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${offset.toFixed(1)}" />
+          </svg>
+          <div class="fps-ring-center">
+            <div style="font-size:26px;font-weight:800;line-height:1;color:${ringColor}">${r.score}</div>
+            <div style="font-size:11px;font-weight:700;color:var(--t3);margin-top:2px">评级 ${esc(r.grade)}</div>
+          </div>
+        </div>
+        <div class="flex-1 col" style="gap:8px;min-width:0">
+          <div class="fps-hw-strip">
+            <div class="fps-hw-chip"><div style="font-size:10.5px;color:var(--t3)">显卡 GPU</div><div style="font-size:11.5px;font-weight:700;margin-top:2px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="${esc(r.hardware.gpu_name)}">${esc(r.hardware.gpu_name)}</div></div>
+            <div class="fps-hw-chip"><div style="font-size:10.5px;color:var(--t3)">处理器 (${r.hardware.cpu_cores} 线程)</div><div style="font-size:11.5px;font-weight:700;margin-top:2px;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden" title="${esc(r.hardware.cpu_brand)}">${esc(r.hardware.cpu_brand)}</div></div>
+            <div class="fps-hw-chip"><div style="font-size:10.5px;color:var(--t3)">物理内存 / 推荐堆</div><div class="mono" style="font-size:12.5px;font-weight:700;margin-top:3px">${r.hardware.total_ram_gb.toFixed(0)} GB / ${(r.hardware.recommended_ram_mb / 1024).toFixed(0)} GB</div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="col" style="gap:7px">
+        <div style="font-size:12.5px;font-weight:700">诊断项与一键修复</div>
+        ${(r.checks || []).map((c) => {
+          const badgeCls = c.status === 'good' ? 'badge-accent' : c.status === 'warn' ? 'badge-neutral' : 'badge-danger';
+          const badgeTxt = c.status === 'good' ? '健康' : c.status === 'warn' ? `-${c.points_lost}分` : `严重 -${c.points_lost}分`;
+          return `<div class="inset-card row-between" style="padding:10px 13px;gap:10px;${c.status === 'critical' ? 'border-color:color-mix(in srgb,var(--danger) 40%,transparent)' : ''}">
+            <div class="flex-1" style="min-width:0">
+              <div class="row" style="gap:6px"><b style="font-size:13px">${esc(c.title)}</b><span class="${badgeCls}" style="font-size:10px">${badgeTxt}</span></div>
+              <div style="font-size:11.5px;color:var(--t3);margin-top:3px;line-height:1.45">${esc(c.detail)}</div>
+            </div>
+            ${c.fix_action ? `<button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;flex-shrink:0" data-act="${esc(c.fix_action)}" ${S.fpsInstallingMods && c.fix_action === 'fps-install-all-mods' ? 'disabled' : ''}>${esc(S.fpsInstallingMods && c.fix_action === 'fps-install-all-mods' ? '安装中...' : (c.fix_label || '一键修复'))}</button>` : ''}
+          </div>`;
+        }).join('')}
+      </div>
+
+      ${(r.opt_mods || []).length ? `<div class="col" style="gap:7px">
+        <div class="row-between">
+          <span style="font-size:12.5px;font-weight:700">黄金性能优化全家桶 (${r.opt_mods.filter((x) => x.installed).length}/${r.opt_mods.length})</span>
+          ${(r.missing_opt_mod_ids || []).length ? `<button class="btn-ghost btn-sm active" data-act="fps-install-all-mods" ${S.fpsInstallingMods ? 'disabled' : ''}>${icon('download', 12)} ${S.fpsInstallingMods ? '正在批量安装...' : `一键补齐缺失 (${r.missing_opt_mod_ids.length})`}</button>` : '<span class="badge-accent">全部就位 ✓</span>'}
+        </div>
+        <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:7px">
+          ${r.opt_mods.map((om) => `<div class="inset-card col" style="padding:9px 11px;gap:3px;${om.installed ? 'border-color:color-mix(in srgb,var(--accent) 40%,transparent)' : ''}">
+            <div class="row-between"><b style="font-size:12.5px">${esc(om.name)}</b><span class="${om.installed ? 'badge-accent' : 'badge-neutral'}" style="font-size:10px">${om.installed ? '已装 ✓' : '未装'}</span></div>
+            <div style="font-size:11px;color:var(--t3);line-height:1.35">${esc(om.desc)}</div>
+          </div>`).join('')}
+        </div>
+      </div>` : ''}
+    </div>`;
+  }
   return '';
 }
 
@@ -1353,6 +1563,20 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
     } else if (S.vsContentSub === 'screenshots') {
       S.vsGenericContent = scan.generic || [];
       S.vsScreenshots = await invoke('list_screenshots_cmd', { instanceId: inst.id }).catch(() => []);
+    } else if (S.vsContentSub === 'resourcepacks') {
+      S.vsGenericContent = scan.generic || [];
+      S.vsRichPacks = await invoke('list_resource_packs_rich_cmd', { instanceId: inst.id }).catch(() => []);
+    } else if (S.vsContentSub === 'configs') {
+      S.vsGenericContent = [];
+      S.vsConfigFiles = await invoke('list_config_files_cmd', { instanceId: inst.id }).catch(() => []);
+      if (S.vsActiveCfgPath && !S.vsConfigFiles.some((f) => f.path === S.vsActiveCfgPath)) {
+        S.vsActiveCfgPath = '';
+        S.vsActiveCfgText = '';
+      }
+      if (!S.vsActiveCfgPath && S.vsConfigFiles.length) {
+        S.vsActiveCfgPath = S.vsConfigFiles[0].path;
+        S.vsActiveCfgText = await invoke('read_config_file_cmd', { path: S.vsActiveCfgPath }).catch(() => '');
+      }
     } else {
       S.vsGenericContent = scan.generic || [];
     }
@@ -1360,12 +1584,17 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
       S.vsGameOptions = await invoke('load_game_options_cmd', { instanceId: inst.id }).catch(() => null);
     }
 
-    // Probe counts for all 6 content tabs in parallel (matching r4b-light-vs-mods.png!)
+    // Probe counts for all 6 content tabs + configs in parallel!
     const subKeys = ['resourcepacks', 'shaderpacks', 'worlds', 'screenshots', 'logs'];
-    const scans = await Promise.all(subKeys.map((k) =>
-      invoke('scan_instance_content', { instanceId: inst.id, subTab: k }).catch(() => ({ generic: [] }))
-    ));
-    const counts = {};
+    const [scans, cfgList] = await Promise.all([
+      Promise.all(subKeys.map((k) =>
+        invoke('scan_instance_content', { instanceId: inst.id, subTab: k }).catch(() => ({ generic: [] }))
+      )),
+      S.vsContentSub === 'configs'
+        ? Promise.resolve(S.vsConfigFiles)
+        : invoke('list_config_files_cmd', { instanceId: inst.id }).catch(() => []),
+    ]);
+    const counts = { configs: (cfgList || []).length };
     subKeys.forEach((k, idx) => { counts[k] = (scans[idx]?.generic || []).length; });
     S.vsContentCounts = counts;
 
@@ -1966,6 +2195,10 @@ document.addEventListener('click', async (ev) => {
         if (slot) slot.innerHTML = renderResourceDetailTabBody(S);
       } else if (key === 'wizLoaderVer') {
         S.wizardLoaderSelected = val;
+      } else if (key === 'diffLeftId') {
+        S.diffLeftId = val;
+      } else if (key === 'diffRightId') {
+        S.diffRightId = val;
       }
       break;
     }
@@ -2116,6 +2349,170 @@ document.addEventListener('click', async (ev) => {
       searchResources(true);
       break;
     case 'open-res-detail': openResourceDetail(id, btn.dataset.author || ''); break;
+    case 'cart-toggle': {
+      ev.stopPropagation();
+      const pid = id;
+      const idx = S.resCart.findIndex((x) => x.project_id === pid);
+      if (idx >= 0) {
+        S.resCart.splice(idx, 1);
+      } else {
+        S.resCart.push({ project_id: pid, title: btn.dataset.title || pid, kind: btn.dataset.kind || S.resourceKind || 'mod' });
+      }
+      const slot = document.getElementById('res-results-slot');
+      if (slot) slot.innerHTML = renderResourcesResults(S);
+      break;
+    }
+    case 'cart-clear': {
+      S.resCart = [];
+      const slot = document.getElementById('res-results-slot');
+      if (slot) slot.innerHTML = renderResourcesResults(S);
+      break;
+    }
+    case 'cart-install-all': {
+      const inst = S.selectedInstance();
+      if (!inst) return toast('warn', '请先选择或安装一个游戏实例');
+      if (!S.resCart.length || S.cartInstalling) break;
+      S.cartInstalling = true;
+      const slot0 = document.getElementById('res-results-slot');
+      if (slot0) slot0.innerHTML = renderResourcesResults(S);
+      toast('info', `正在批量安装 ${S.resCart.length} 个资源`, `目标实例：${inst.id} (${inst.loader} ${inst.mc_version})`);
+      let okTotal = 0;
+      const reqTotal = S.resCart.length;
+      try {
+        const grouped = {};
+        for (const it of S.resCart) {
+          const k = it.kind || 'mod';
+          (grouped[k] = grouped[k] || []).push(it.project_id);
+        }
+        for (const [k, pids] of Object.entries(grouped)) {
+          const [ok] = await invoke('install_opt_mods_batch_cmd', { instanceId: inst.id, projectIds: pids, kind: k });
+          okTotal += ok;
+        }
+        S.resCart = [];
+        toast(okTotal === reqTotal ? 'success' : 'warn', `批量安装完成：成功 ${okTotal} / ${reqTotal}`, `已写入实例 ${inst.id}`);
+        await refreshLocal();
+      } catch (e) {
+        toast('error', '批量安装失败', String(e));
+      } finally {
+        S.cartInstalling = false;
+        const slot = document.getElementById('res-results-slot');
+        if (slot) slot.innerHTML = renderResourcesResults(S);
+      }
+      break;
+    }
+    case 'open-gallery-lightbox': {
+      const gal = S.detailProject?.gallery || [];
+      if (!gal.length) break;
+      openModal({ type: 'gallery-lightbox', width: '820px', items: gal, idx: Number(btn.dataset.idx) || 0 });
+      break;
+    }
+    case 'gal-prev':
+      if (S.modal?.type === 'gallery-lightbox' && S.modal.items?.length) {
+        S.modal.idx = (S.modal.idx - 1 + S.modal.items.length) % S.modal.items.length;
+        updateModalBody();
+      }
+      break;
+    case 'gal-next':
+      if (S.modal?.type === 'gallery-lightbox' && S.modal.items?.length) {
+        S.modal.idx = (S.modal.idx + 1) % S.modal.items.length;
+        updateModalBody();
+      }
+      break;
+    case 'kill-live-proc':
+      try {
+        await invoke('kill_live_process_cmd');
+        S.runningPid = null;
+        S.livePerf = null;
+        S.statusText = '已强制终止游戏进程';
+        toast('warn', '已强制结束卡死的游戏进程');
+        renderTopbar();
+      } catch (e) { toast('error', '终止进程失败', String(e)); }
+      break;
+    case 'open-telemetry': openTelemetryModal(); break;
+    case 'open-fps-doctor': openFpsDoctorModal(); break;
+    case 'fps-fix-ram': {
+      const rep = S.fpsDoctorReport;
+      const inst = S.selectedInstance();
+      if (!rep || !inst) break;
+      const rec = rep.hardware?.recommended_ram_mb || 4096;
+      S.cfg.max_ram_mb = rec;
+      S.cfg.auto_memory = false;
+      await saveCfg();
+      S.instProfile = await invoke('load_instance_profile', { instanceId: inst.id }).catch(() => ({}));
+      S.instProfile.custom_memory = true;
+      S.instProfile.max_ram_mb = rec;
+      await saveInstanceProfileOnly();
+      toast('success', `已将内存调整为 ${rec} MB`, '正在重新体检...');
+      await refreshFpsDoctor();
+      break;
+    }
+    case 'fps-fix-zgc': {
+      S.cfg.use_generational_zgc = true;
+      await saveCfg();
+      toast('success', '已开启 Java 21+ 分代 ZGC 低延迟回收', '正在重新体检...');
+      await refreshFpsDoctor();
+      break;
+    }
+    case 'fps-fix-options': {
+      const inst = S.selectedInstance();
+      if (!inst) break;
+      try {
+        const cur = await invoke('load_game_options_cmd', { instanceId: inst.id });
+        cur.render_distance = Math.min(cur.render_distance || 12, 12);
+        cur.simulation_distance = Math.min(cur.simulation_distance || 8, 8);
+        cur.enable_vsync = false;
+        if ((cur.max_fps || 0) < 120) cur.max_fps = 140;
+        await invoke('save_game_options_cmd', { instanceId: inst.id, options: cur, writeSodium: cur.has_sodium });
+        toast('success', '已一键优化 options.txt 视频设置', '正在重新体检...');
+        await refreshFpsDoctor();
+      } catch (e) { toast('error', '优化失败', String(e)); }
+      break;
+    }
+    case 'fps-open-loader': {
+      const inst = S.selectedInstance();
+      closeModal();
+      if (inst) {
+        S.loaderTargetInstance = inst.id;
+        const mc = inst.mc_version || inst.id;
+        S.wizardMc = S.manifestVersions.find((v) => v.id === mc) || { id: mc, kind: 'release', url: `https://bmclapi2.bangbang93.com/version/${mc}/json`, release_time: '', sha1: '' };
+        await navigate('loader-sel');
+        fetchWizardLoaders(mc, 'fabric');
+      }
+      break;
+    }
+    case 'fps-install-all-mods': {
+      const rep = S.fpsDoctorReport;
+      if (!rep || !(rep.missing_opt_mod_ids || []).length || S.fpsInstallingMods) break;
+      S.fpsInstallingMods = true;
+      updateModalBody();
+      toast('info', `正在一键安装 ${rep.missing_opt_mod_ids.length} 个黄金优化 Mod...`, rep.instance_id);
+      try {
+        const [ok, total] = await invoke('install_opt_mods_batch_cmd', {
+          instanceId: rep.instance_id,
+          projectIds: rep.missing_opt_mod_ids,
+          kind: 'mod',
+        });
+        toast(ok > 0 ? 'success' : 'warn', `优化全家桶安装完成：${ok} / ${total}`, '已自动匹配当前加载器与 MC 版本');
+        await refreshLocal();
+        await refreshFpsDoctor();
+      } catch (e) {
+        toast('error', '批量安装优化 Mod 失败', String(e));
+      } finally {
+        S.fpsInstallingMods = false;
+        if (S.modal?.type === 'fps-doctor') updateModalBody();
+      }
+      break;
+    }
+    case 'next-challenge':
+      S.challengeOffset = ((S.challengeOffset || 0) + 1) % 10;
+      S.challengeDone = false;
+      renderRightDrawer(false);
+      break;
+    case 'toggle-challenge-done':
+      S.challengeDone = !S.challengeDone;
+      if (S.challengeDone) toast('success', '每日小挑战已打卡！', '明天继续解锁新挑战');
+      renderRightDrawer(false);
+      break;
     case 'detail-tab': {
       if (S.detailTab === val) break;
       S.detailTab = val;
@@ -2629,14 +3026,103 @@ document.addEventListener('click', async (ev) => {
     }
     case 'p2p-pick-lan-port': S.p2pHostPort = String(val); renderPage(false); break;
     case 'p2p-set-relay': S.p2pRelayUrl = val; renderPage(false); break;
+    case 'p2p-bench-relays': {
+      if (S.p2pBenching) break;
+      S.p2pBenching = true; renderPage(false);
+      toast('info', '正在并发测试公益中继节点延迟...', '包含 TCP / WS / WSS 多协议防封端口');
+      try {
+        const probes = await invoke('p2p_benchmark_relays_cmd');
+        S.p2pRelayProbes = probes || [];
+        const online = S.p2pRelayProbes.filter((p) => p.online);
+        if (online.length) {
+          S.p2pRelayUrl = online[0].url;
+          if (online.length >= 2) S.p2pBackupRelay = online[1].url;
+          toast('success', `已自动优选最快节点 (${online[0].latency_ms} ms)`, `${online[0].label}${online[1] ? ` + 备选 ${online[1].label}` : ''}`);
+        } else {
+          toast('warn', '所有内置节点均响应超时', '可手动填写自建节点或切换网络后重试');
+        }
+      } catch (e) { toast('error', '中继测速失败', String(e)); }
+      S.p2pBenching = false; renderPage(false);
+      break;
+    }
     case 'p2p-start-host': {
       const port = parseInt(S.p2pHostPort, 10) || 25565;
       try {
-        S.p2pStatus = await invoke('p2p_start_host_cmd', { hostPort: port, relayUrl: S.p2pRelayUrl || '' });
+        S.p2pStatus = await invoke('p2p_start_host_cmd', {
+          hostPort: port,
+          relayUrl: S.p2pRelayUrl || '',
+          backupRelayUrl: (S.p2pBackupRelay || '').trim() || null,
+        });
         toast('success', 'P2P 联机房间已创建', '点击「复制邀请码」发给好友加入');
         renderPage(false); renderRightDrawer(false);
         startP2pPeerPoller();
       } catch (e) { toast('error', '创建房间失败', String(e)); }
+      break;
+    }
+    case 'run-inst-diff': {
+      const valid = (S.instances || []).filter((i) => !i.is_broken);
+      const lId = S.diffLeftId || valid[0]?.id || '';
+      const rId = S.diffRightId || valid[1]?.id || valid[0]?.id || '';
+      if (!lId || !rId) return toast('warn', '请先选择两个有效实例');
+      if (lId === rId) return toast('warn', '请选择两个不同的实例进行对比');
+      try {
+        S.diffLeftId = lId;
+        S.diffRightId = rId;
+        S.diffReport = await invoke('diff_instances_cmd', { leftId: lId, rightId: rId });
+        renderPage(false);
+        toast('success', '实例 Mod 对比完成', `共同 ${S.diffReport.common_count} · 差异 ${S.diffReport.only_left.length + S.diffReport.only_right.length}`);
+      } catch (e) { toast('error', '实例对比失败', String(e)); }
+      break;
+    }
+    case 'diff-copy-mod': {
+      try {
+        const msg = await invoke('copy_mod_to_instance_cmd', { srcPath: btn.dataset.path, dstInstanceId: val });
+        toast('success', '已同步模组', msg);
+        if (S.diffLeftId && S.diffRightId) {
+          S.diffReport = await invoke('diff_instances_cmd', { leftId: S.diffLeftId, rightId: S.diffRightId }).catch(() => S.diffReport);
+        }
+        renderPage(false);
+      } catch (e) { toast('error', '复制模组失败', String(e)); }
+      break;
+    }
+    case 'open-cfg-file': {
+      const p = btn.dataset.path;
+      S.vsActiveCfgPath = p;
+      try {
+        S.vsActiveCfgText = await invoke('read_config_file_cmd', { path: p });
+      } catch (e) {
+        S.vsActiveCfgText = '';
+        toast('error', '读取配置文件失败', String(e));
+      }
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) { slot.innerHTML = renderVsTabBody(S); requestAnimationFrame(() => syncSegmentedThumbs(false, slot)); }
+      break;
+    }
+    case 'fmt-cfg-json': {
+      try {
+        const obj = JSON.parse(S.vsActiveCfgText || '');
+        S.vsActiveCfgText = JSON.stringify(obj, null, 2);
+        const ta = document.querySelector('[data-bind="vsActiveCfgText"]');
+        if (ta) ta.value = S.vsActiveCfgText;
+        toast('success', 'JSON 格式化完成');
+      } catch (e) { toast('error', 'JSON 语法有误', e.message); }
+      break;
+    }
+    case 'save-cfg-file': {
+      if (!S.vsActiveCfgPath) break;
+      try {
+        const msg = await invoke('save_config_file_cmd', { path: S.vsActiveCfgPath, content: S.vsActiveCfgText || '' });
+        toast('success', '配置文件已保存', msg);
+      } catch (e) { toast('error', '保存配置失败', String(e)); }
+      break;
+    }
+    case 'export-launch-bat': {
+      const targetId = id || S.selectedInstance()?.id;
+      if (!targetId) break;
+      try {
+        const out = await invoke('export_launch_bat_cmd', { instanceId: targetId });
+        if (out) toast('success', '已导出独立启动脚本 (.bat)', out);
+      } catch (e) { toast('error', '导出失败', String(e)); }
       break;
     }
     case 'p2p-start-guest': {
@@ -2995,6 +3481,14 @@ document.addEventListener('click', async (ev) => {
         S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: true }).catch(() => null);
         if (S.p2pStatus?.running) startP2pPeerPoller();
       }
+      if (val === 'diff') {
+        const valid = (S.instances || []).filter((i) => !i.is_broken);
+        if (!S.diffLeftId && valid[0]) S.diffLeftId = valid[0].id;
+        if (!S.diffRightId && valid[1]) S.diffRightId = valid[1].id;
+        if (S.diffLeftId && S.diffRightId && S.diffLeftId !== S.diffRightId && !S.diffReport) {
+          S.diffReport = await invoke('diff_instances_cmd', { leftId: S.diffLeftId, rightId: S.diffRightId }).catch(() => null);
+        }
+      }
       const rootSlot = document.getElementById('lab-root-slot');
       if (rootSlot) {
         if (entering) {
@@ -3297,6 +3791,35 @@ async function openP2pTool() {
   await navigate('lab');
   if (S.p2pStatus?.running) startP2pPeerPoller();
 }
+async function openDiffTool() {
+  S.activeLabTool = 'diff';
+  const valid = (S.instances || []).filter((i) => !i.is_broken);
+  if (!S.diffLeftId && valid[0]) S.diffLeftId = valid[0].id;
+  if (!S.diffRightId && valid[1]) S.diffRightId = valid[1].id;
+  if (S.diffLeftId && S.diffRightId && S.diffLeftId !== S.diffRightId) {
+    S.diffReport = await invoke('diff_instances_cmd', { leftId: S.diffLeftId, rightId: S.diffRightId }).catch(() => null);
+  }
+  await navigate('lab');
+}
+async function openTelemetryModal() {
+  openModal({ type: 'telemetry', width: '690px' });
+  try {
+    S.telemetryReport = await invoke('get_telemetry_report_cmd');
+    if (S.modal?.type === 'telemetry') updateModalBody();
+  } catch (e) { toast('error', '加载游玩洞察失败', String(e)); }
+}
+async function refreshFpsDoctor() {
+  const inst = S.selectedInstance();
+  try {
+    S.fpsDoctorReport = await invoke('run_fps_doctor_cmd', { instanceId: inst ? inst.id : '' });
+    if (S.modal?.type === 'fps-doctor') updateModalBody();
+  } catch (e) { toast('warn', '帧率体检失败', String(e)); }
+}
+async function openFpsDoctorModal() {
+  S.fpsDoctorReport = null;
+  openModal({ type: 'fps-doctor', width: '690px' });
+  await refreshFpsDoctor();
+}
 
 async function resolvePickerDeps(modal) {
   if (!modal || modal.type !== 'install-picker') return;
@@ -3598,6 +4121,28 @@ document.addEventListener('input', async (ev) => {
           const ref = document.querySelector('[data-bind="vsModSearch"]');
           if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
         }
+      } else if (k === 'vsCfgSearch') {
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) {
+          const pos = el.selectionStart;
+          slot.innerHTML = renderVsTabBody(S);
+          const ref = document.querySelector('[data-bind="vsCfgSearch"]');
+          if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+        }
+      } else if (k === 'p2pInviteInput') {
+        const trimmed = (v || '').trim();
+        if (!trimmed) {
+          S.p2pInvitePreview = null;
+        } else {
+          S.p2pInvitePreview = await invoke('p2p_preview_invite_cmd', { inviteCode: trimmed }).catch(() => null);
+        }
+        const pos = el.selectionStart;
+        const slot = document.getElementById('lab-root-slot');
+        if (slot && S.page === 'lab' && S.activeLabTool === 'p2p') {
+          slot.innerHTML = renderLabToolDetail(S);
+          const ref = document.querySelector('[data-bind="p2pInviteInput"]');
+          if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
+        }
       } else if (k === 'logSearch') {
         const box = document.getElementById('live-log-box');
         if (box) box.innerHTML = renderLaunchLogLines(S);
@@ -3693,6 +4238,10 @@ document.addEventListener('keydown', (ev) => {
   }
   if (!inEditable && !S.modal && ev.altKey && ev.key === 'ArrowLeft') { ev.preventDefault(); if (S.navCursor > 0) { S.navCursor--; navigate(S.navHistory[S.navCursor], false); } return; }
   if (!inEditable && !S.modal && ev.altKey && ev.key === 'ArrowRight') { ev.preventDefault(); if (S.navCursor + 1 < S.navHistory.length) { S.navCursor++; navigate(S.navHistory[S.navCursor], false); } return; }
+  if (S.modal?.type === 'gallery-lightbox' && S.modal.items?.length > 1) {
+    if (ev.key === 'ArrowLeft') { ev.preventDefault(); S.modal.idx = (S.modal.idx - 1 + S.modal.items.length) % S.modal.items.length; updateModalBody(); return; }
+    if (ev.key === 'ArrowRight') { ev.preventDefault(); S.modal.idx = (S.modal.idx + 1) % S.modal.items.length; updateModalBody(); return; }
+  }
   if (ev.key === 'F12' && !S.modal) { ev.preventDefault(); navigate('settings'); return; }
   if (ev.key === 'Escape') {
     if (activeGlassDd) closeGlassDd();
@@ -3765,8 +4314,14 @@ async function setupListeners() {
     S.p2pDlProgress = payload;
     if (S.page === 'lab' && S.activeLabTool === 'p2p') renderPage(false);
   });
+  await listen('launch-perf', ({ payload }) => {
+    if (!payload) return;
+    S.livePerf = payload;
+    renderTopbar();
+  });
   await listen('launch-exit', ({ payload }) => {
     S.runningPid = null;
+    S.livePerf = null;
     S.cfg.total_play_seconds = (S.cfg.total_play_seconds || 0) + (payload.elapsed_secs || 0);
     if (payload.exit_code !== 0) {
       S.statusText = `异常退出 (Code ${payload.exit_code})`;
@@ -3886,6 +4441,17 @@ async function boot() {
     S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: false }).catch(() => null);
     renderPage(false);
   }
+  if (S.page === 'lab' && S.activeLabTool === 'diff') {
+    const valid = (S.instances || []).filter((i) => !i.is_broken);
+    if (!S.diffLeftId && valid[0]) S.diffLeftId = valid[0].id;
+    if (!S.diffRightId && valid[1]) S.diffRightId = valid[1].id;
+    if (S.diffLeftId && S.diffRightId && S.diffLeftId !== S.diffRightId) {
+      S.diffReport = await invoke('diff_instances_cmd', { leftId: S.diffLeftId, rightId: S.diffRightId }).catch(() => null);
+    }
+    renderPage(false);
+  }
+  if (cli.open_telemetry) await openTelemetryModal();
+  if (cli.open_fps_doctor) await openFpsDoctorModal();
   if (cli.open_detail && S.modrinthHits.length) await openResourceDetail(S.modrinthHits[0].project_id, S.modrinthHits[0].author || '');
   finishSplash();
   if (cli.launch_version) {

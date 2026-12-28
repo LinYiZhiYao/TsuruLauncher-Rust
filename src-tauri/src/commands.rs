@@ -3,6 +3,7 @@ use crate::core::auth::{self, AccountKind};
 use crate::core::bisect::{self, BisectSession};
 use crate::core::config::{self, InstanceProfile, LauncherConfig};
 use crate::core::crash::{self, CrashDiagnosis};
+use crate::core::fps_doctor::{self, FpsDoctorReport};
 use crate::core::game_options::{self, GameOptionsDto};
 use crate::core::java::{self, JavaRuntime};
 use crate::core::loader::{self, LoaderKind, LoaderVersionItem, UpdateCheckResult};
@@ -14,14 +15,18 @@ use crate::core::modrinth::{
 use crate::core::mods::{self, ContentSubTab, GenericContentItem, ModAuditReport, ModJarInfo, SavedWorld};
 use crate::core::mojang::{self, ManifestVersion};
 use crate::core::nbt::{self, NbtInspectResult};
-use crate::core::p2p::{self, DetectedLanWorld, P2pRuntime, P2pStatusDto};
+use crate::core::p2p::{self, DetectedLanWorld, InvitePreviewDto, P2pRuntime, P2pStatusDto, RelayNodeProbe};
 use crate::core::parity_services::{self, MinecraftNewsItem};
 use crate::core::quiz::{self, ExamPaper, PythonRunResult, QuizBank, QuizProgress};
 use crate::core::server_ping::{self, SavedServer, ServerStatus};
 use crate::core::skin;
+use crate::core::telemetry::{self, TelemetryReport};
 use crate::core::updater;
 use crate::core::win_dialog;
-use crate::core::world_tools::{self, RichWorldInfo, ScreenshotItem, WorldBackupInfo};
+use crate::core::world_tools::{
+    self, ConfigFileEntry, InstanceDiffReport, RichResourcePack, RichWorldInfo, ScreenshotItem,
+    WorldBackupInfo,
+};
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 use serde::Serialize;
@@ -49,6 +54,8 @@ pub struct CliBootstrap {
     pub open_palette: bool,
     pub open_wizard: bool,
     pub open_servers: bool,
+    pub open_telemetry: bool,
+    pub open_fps_doctor: bool,
     pub privacy: bool,
     pub launch_version: Option<String>,
     pub screenshot_path: Option<String>,
@@ -116,6 +123,7 @@ pub struct SkinDto {
     pub default_slim: bool,
     pub texture_data_url: String,
     pub thumb_data_url: String,
+    pub avatar_data_url: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -167,6 +175,16 @@ pub struct LaunchEventPayload {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct LaunchPerfPayload {
+    pub pid: u32,
+    pub instance_id: String,
+    pub rss_mb: u64,
+    pub cpu_pct: f32,
+    pub uptime_secs: u64,
+    pub peak_ram_mb: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct LaunchExitPayload {
     pub exit_code: i32,
     pub elapsed_secs: u64,
@@ -210,6 +228,8 @@ fn build_skin_dtos(username: &str) -> Vec<SkinDto> {
                 .unwrap_or_default();
             let (tw, th, ref tr) = sk.preview_rgba;
             let thumb_url = encode_rgba_png_data_url(tw, th, tr);
+            let (aw, ah, ar) = skin::render_head_avatar_rgba(&sk.texture);
+            let avatar_url = encode_rgba_png_data_url(aw, ah, &ar);
             SkinDto {
                 name: sk.name,
                 path: sk.path.map(|p| p.to_string_lossy().to_string()),
@@ -219,6 +239,7 @@ fn build_skin_dtos(username: &str) -> Vec<SkinDto> {
                 default_slim: sk.default_slim,
                 texture_data_url: tex_url,
                 thumb_data_url: thumb_url,
+                avatar_data_url: avatar_url,
             }
         })
         .collect()
@@ -703,12 +724,21 @@ pub async fn launch_instance(
         }
     }
 
-    // Background log stream & exit monitor pushing live events to WebView2!
+    // Background log stream, live CPU/RAM telemetry HUD & exit monitor pushing live events to WebView2!
     let app_handle = app.clone();
+    let sess_inst_id = inst.id.clone();
+    let sess_mc_ver = inst.mc_version.clone();
+    let sess_loader = inst.loader.clone();
+    let sess_started = chrono::Utc::now().timestamp();
     tokio::spawn(async move {
         let mut last_total = 0usize;
+        let mut tick: u32 = 0;
+        let mut peak_ram_mb: u64 = 0;
+        let mut perf_sys = System::new();
+        let sys_pid = sysinfo::Pid::from_u32(pid);
         loop {
             tokio::time::sleep(std::time::Duration::from_millis(450)).await;
+            tick = tick.wrapping_add(1);
             let (new_lines, exited, exit_code, elapsed_secs, tail) = {
                 let g = buf.lock().unwrap();
                 let (nl, next_total) = g.lines_since(last_total);
@@ -740,7 +770,38 @@ pub async fn launch_instance(
                 }
                 let _ = app_handle.emit("launch-log", LaunchEventPayload { pid, lines: new_lines });
             }
+            if !exited && tick % 5 == 0 {
+                perf_sys.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[sys_pid]), true);
+                if let Some(p) = perf_sys.process(sys_pid) {
+                    let rss_mb = p.memory() / (1024 * 1024);
+                    if rss_mb > peak_ram_mb {
+                        peak_ram_mb = rss_mb;
+                    }
+                    let cpu_pct = p.cpu_usage();
+                    let uptime = (chrono::Utc::now().timestamp() - sess_started).max(0) as u64;
+                    let _ = app_handle.emit(
+                        "launch-perf",
+                        LaunchPerfPayload {
+                            pid,
+                            instance_id: sess_inst_id.clone(),
+                            rss_mb,
+                            cpu_pct,
+                            uptime_secs: uptime,
+                            peak_ram_mb,
+                        },
+                    );
+                }
+            }
             if exited {
+                telemetry::record_play_session(
+                    &sess_inst_id,
+                    &sess_mc_ver,
+                    &sess_loader,
+                    sess_started,
+                    elapsed_secs,
+                    exit_code,
+                    peak_ram_mb,
+                );
                 if let Some(st) = app_handle.try_state::<AppState>() {
                     *st.live_pid.lock().unwrap() = None;
                     *st.live_process.lock().unwrap() = None;
@@ -1952,16 +2013,28 @@ pub async fn p2p_scan_lan_cmd() -> Result<Vec<DetectedLanWorld>, String> {
 pub async fn p2p_start_host_cmd(
     host_port: u16,
     relay_url: String,
+    backup_relay_url: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<P2pStatusDto, String> {
     let p2p_arc = Arc::clone(&state.p2p);
+    let backup = backup_relay_url.unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         let mut g = p2p_arc.lock().unwrap();
-        p2p::start_host_room(&mut g, host_port, &relay_url)?;
+        p2p::start_host_room(&mut g, host_port, &relay_url, &backup)?;
         Ok(p2p::build_status_dto(&mut g, false))
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn p2p_benchmark_relays_cmd() -> Vec<RelayNodeProbe> {
+    p2p::benchmark_public_relays().await
+}
+
+#[tauri::command]
+pub fn p2p_preview_invite_cmd(invite_code: String) -> InvitePreviewDto {
+    p2p::preview_invite_code(&invite_code)
 }
 
 #[tauri::command]
@@ -1990,4 +2063,244 @@ pub async fn p2p_stop_cmd(state: State<'_, AppState>) -> Result<P2pStatusDto, St
     })
     .await
     .map_err(|e| e.to_string())
+}
+
+// ── 13. V1.5 INNOVATIONS: LIVE KILL, TELEMETRY HEATMAP, FPS DOCTOR, PACKS, CONFIG EDITOR, INSTANCE DIFF, BAT EXPORT ──
+
+#[tauri::command]
+pub async fn kill_live_process_cmd(state: State<'_, AppState>) -> Result<(), String> {
+    let pid = *state.live_pid.lock().unwrap();
+    let Some(pid) = pid else {
+        return Err("当前没有正在运行的游戏实例".into());
+    };
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let st = std::process::Command::new("taskkill.exe")
+                .args(["/PID", &pid.to_string(), "/T", "/F"])
+                .creation_flags(0x08000000)
+                .status()
+                .map_err(|e| format!("终止进程失败: {}", e))?;
+            if !st.success() {
+                return Err(format!("taskkill 退出码 {:?}", st.code()));
+            }
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn get_telemetry_report_cmd(state: State<'_, AppState>) -> Result<TelemetryReport, String> {
+    let (cfg_snap, quiz_attempted) = {
+        let g = state.cfg.lock().unwrap().clone();
+        let qp = state.quiz_progress.lock().unwrap();
+        (g, qp.attempted)
+    };
+    tokio::task::spawn_blocking(move || {
+        let instances = minecraft::scan_local_instances(Path::new(&cfg_snap.game_path));
+        telemetry::build_telemetry_report(&cfg_snap, &instances, quiz_attempted as usize)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn run_fps_doctor_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<FpsDoctorReport, String> {
+    let cfg_snap = state.cfg.lock().unwrap().clone();
+    tokio::task::spawn_blocking(move || {
+        let mc_dir = PathBuf::from(&cfg_snap.game_path);
+        let instances = minecraft::scan_local_instances(&mc_dir);
+        let inst = instances
+            .iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .or_else(|| instances.iter().find(|i| !i.is_broken))
+            .cloned()
+            .ok_or_else(|| "暂无有效本地游戏实例可体检".to_string())?;
+        let javas = java::detect_java_runtimes(&mc_dir);
+        let gdir = resolve_game_dir(&cfg_snap, &inst.id);
+        Ok(fps_doctor::run_fps_doctor(&cfg_snap, &inst, &gdir, &javas))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn install_opt_mods_batch_cmd(
+    instance_id: String,
+    project_ids: Vec<String>,
+    kind: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<(usize, usize), String> {
+    let pk = match kind.as_deref().unwrap_or("mod").to_ascii_lowercase().as_str() {
+        "resourcepack" => ProjectKind::ResourcePack,
+        "datapack" => ProjectKind::Datapack,
+        "shader" => ProjectKind::Shader,
+        _ => ProjectKind::Mod,
+    };
+    let (gdir, mc_ver, loader_name, prefer_mcim, custom_api) = {
+        let g = state.cfg.lock().unwrap();
+        let mc_dir = PathBuf::from(&g.game_path);
+        let inst = minecraft::scan_local_instances(&mc_dir)
+            .into_iter()
+            .find(|i| !i.is_broken && i.id == instance_id)
+            .ok_or_else(|| format!("未找到实例 {}", instance_id))?;
+        (
+            resolve_game_dir(&g, &inst.id),
+            inst.mc_version,
+            inst.loader.to_ascii_lowercase(),
+            g.prefer_mcim_mirror,
+            g.modrinth_api_url.clone(),
+        )
+    };
+    let total = project_ids.len();
+    let mut ok = 0usize;
+    for pid in project_ids {
+        if modrinth::install_latest_file(
+            &pid,
+            pk,
+            &gdir,
+            prefer_mcim,
+            &custom_api,
+            &mc_ver,
+            &loader_name,
+        )
+        .await
+        .is_ok()
+        {
+            ok += 1;
+        }
+    }
+    Ok((ok, total))
+}
+
+#[tauri::command]
+pub async fn list_resource_packs_rich_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<RichResourcePack>, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || world_tools::list_resource_packs_rich(&gdir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_config_files_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<ConfigFileEntry>, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || world_tools::list_config_files(&gdir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn read_config_file_cmd(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || world_tools::read_config_file(Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_config_file_cmd(path: String, content: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || world_tools::save_config_file(Path::new(&path), &content))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn diff_instances_cmd(
+    left_id: String,
+    right_id: String,
+    state: State<'_, AppState>,
+) -> Result<InstanceDiffReport, String> {
+    let (ldir, rdir) = {
+        let g = state.cfg.lock().unwrap();
+        (resolve_game_dir(&g, &left_id), resolve_game_dir(&g, &right_id))
+    };
+    tokio::task::spawn_blocking(move || {
+        world_tools::diff_two_instances(&left_id, &ldir, &right_id, &rdir)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn copy_mod_to_instance_cmd(
+    src_path: String,
+    dst_instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let dst_dir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &dst_instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        world_tools::copy_mod_to_instance(Path::new(&src_path), &dst_dir)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn export_launch_bat_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let out_opt = tokio::task::spawn_blocking({
+        let def = format!("launch_{}.bat", instance_id);
+        move || win_dialog::save_file("导出独立启动脚本 (.bat)", "Windows 批处理 (*.bat)|*.bat", &def)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(out_path) = out_opt else {
+        return Ok(None);
+    };
+    let cfg = state.cfg.lock().unwrap().clone();
+    let mc_dir = PathBuf::from(&cfg.game_path);
+    let javas = java::detect_java_runtimes(&mc_dir);
+    let instances = minecraft::scan_local_instances(&mc_dir);
+    let inst = instances
+        .iter()
+        .find(|i| !i.is_broken && i.id == instance_id)
+        .cloned()
+        .ok_or_else(|| format!("未找到实例 {}", instance_id))?;
+    let prof = config::load_instance_profile(&inst.version_dir);
+    let java_exe = if prof.custom_java && !prof.java_path.trim().is_empty() {
+        prof.java_path
+    } else if !cfg.java_path.trim().is_empty() {
+        cfg.java_path.clone()
+    } else {
+        java::pick_best_java(&javas, inst.required_java)
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_else(|| "javaw.exe".into())
+    };
+    let gdir = resolve_game_dir(&cfg, &inst.id);
+    let self_exe = std::env::current_exe()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|_| "tsuru-launcher.exe".into());
+    let script = format!(
+        "@echo off\r\nchcp 65001 >nul\r\nREM Tsuru Launcher 独立启动脚本 — 实例：{id} ({loader} {mc})\r\nREM 游戏目录：{gdir}\r\nREM Java 运行时：{java}\r\necho 正在通过 Tsuru Launcher 启动 {id} ...\r\nstart \"\" \"{exe}\" --launch \"{id}\"\r\n",
+        id = inst.id,
+        loader = inst.loader,
+        mc = inst.mc_version,
+        gdir = gdir.display(),
+        java = java_exe,
+        exe = self_exe,
+    );
+    std::fs::write(&out_path, script).map_err(|e| e.to_string())?;
+    Ok(Some(out_path.to_string_lossy().to_string()))
 }

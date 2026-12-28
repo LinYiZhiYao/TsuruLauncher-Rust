@@ -451,3 +451,63 @@ pub fn inspect_nbt_file(path: &Path) -> Result<NbtInspectResult, String> {
         json_preview,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use std::io::Write;
+
+    fn sample_raw_nbt() -> Vec<u8> {
+        let mut b = Vec::new();
+        // Root Compound ""
+        b.push(10);
+        b.extend_from_slice(&0u16.to_be_bytes());
+        // String "LevelName" = "TsuruWorld"
+        b.push(8);
+        b.extend_from_slice(&9u16.to_be_bytes());
+        b.extend_from_slice(b"LevelName");
+        b.extend_from_slice(&10u16.to_be_bytes());
+        b.extend_from_slice(b"TsuruWorld");
+        // Int "GameType" = 1
+        b.push(3);
+        b.extend_from_slice(&8u16.to_be_bytes());
+        b.extend_from_slice(b"GameType");
+        b.extend_from_slice(&1i32.to_be_bytes());
+        // List<Int> "Scores" = [10, 20]
+        b.push(9);
+        b.extend_from_slice(&6u16.to_be_bytes());
+        b.extend_from_slice(b"Scores");
+        b.push(3); // element type Int
+        b.extend_from_slice(&2i32.to_be_bytes());
+        b.extend_from_slice(&10i32.to_be_bytes());
+        b.extend_from_slice(&20i32.to_be_bytes());
+        // End root Compound
+        b.push(0);
+        b
+    }
+
+    #[test]
+    fn parses_raw_and_gzip_nbt() {
+        let raw = sample_raw_nbt();
+        let (comp, _name, root) = parse_nbt_bytes(&raw).expect("raw nbt should parse");
+        assert!(comp.contains("Raw"));
+        assert_eq!(root.get("LevelName").and_then(|t| t.as_str()), Some("TsuruWorld"));
+        assert_eq!(root.get("GameType").and_then(|t| t.as_i64()), Some(1));
+        assert_eq!(root.get("Scores").and_then(|t| t.as_list()).map(|l| l.len()), Some(2));
+
+        let mut enc = GzEncoder::new(Vec::new(), Compression::default());
+        enc.write_all(&raw).unwrap();
+        let gz = enc.finish().unwrap();
+        let (gcomp, _, groot) = parse_nbt_bytes(&gz).expect("gzip nbt should parse");
+        assert_eq!(gcomp, "GZip");
+        assert_eq!(groot.get("LevelName").and_then(|t| t.as_str()), Some("TsuruWorld"));
+    }
+
+    #[test]
+    fn rejects_invalid_nbt_root() {
+        assert!(parse_nbt_bytes(&[3, 0, 0]).is_err());
+        assert!(parse_nbt_bytes(&[]).is_err());
+    }
+}

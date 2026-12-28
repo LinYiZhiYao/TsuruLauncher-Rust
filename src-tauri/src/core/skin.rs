@@ -224,6 +224,34 @@ pub fn delete_skin_to_recycle_bin(path: &Path) -> Result<(), String> {
     win_dialog::delete_to_recycle_bin(path)
 }
 
+/// Renders a crisp 64x64 pixel-art Minecraft head avatar (8x8 base face + alpha-blended 8x8 hat layer)
+/// from any 64x64, 64x32, or 128x128 skin texture!
+pub fn render_head_avatar_rgba(tex: &RgbaImage) -> (u32, u32, Vec<u8>) {
+    let scale = (tex.width() / 64).max(1);
+    let has_hat = tex.width() >= 48 * scale && tex.height() >= 16 * scale;
+    let out_size = 64u32;
+    let mut out = RgbaImage::new(out_size, out_size);
+    for oy in 0..out_size {
+        for ox in 0..out_size {
+            let sx = (ox * 8 * scale) / out_size;
+            let sy = (oy * 8 * scale) / out_size;
+            let mut px = *tex.get_pixel((8 * scale + sx).min(tex.width() - 1), (8 * scale + sy).min(tex.height() - 1));
+            if has_hat {
+                let hat = *tex.get_pixel((40 * scale + sx).min(tex.width() - 1), (8 * scale + sy).min(tex.height() - 1));
+                if hat[3] > 0 {
+                    let a = hat[3] as f32 / 255.0;
+                    for c in 0..3 {
+                        px[c] = ((hat[c] as f32) * a + (px[c] as f32) * (1.0 - a)).round() as u8;
+                    }
+                    px[3] = 255;
+                }
+            }
+            out.put_pixel(ox, oy, px);
+        }
+    }
+    (out_size, out_size, out.into_raw())
+}
+
 /// Fetches current online skin for Microsoft OR Yggdrasil account, reads `metadata.model == "slim"`, and backs up without overwriting.
 pub async fn fetch_account_skin(account: &Account) -> Result<(PathBuf, bool), String> {
     let clean_uuid: String = account.uuid.chars().filter(|c| c.is_ascii_hexdigit()).collect();

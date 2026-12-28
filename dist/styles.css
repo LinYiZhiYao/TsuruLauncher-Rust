@@ -2759,6 +2759,198 @@ body.monochrome:not(.mode-light) .ios-switch.on::after {
   border: 1px solid var(--glass-border);
 }
 
+/* ── V1.5 Innovations: Heatmap, Achievements, FPS Doctor Ring, Mod Cart, Config Editor, Relay Bench, Avatars ── */
+.avatar-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  image-rendering: pixelated;
+  border-radius: inherit;
+  display: block;
+}
+
+.heatmap-wrap {
+  padding: 13px 15px;
+  border-radius: 15px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+  overflow-x: auto;
+}
+.heatmap-grid {
+  display: grid;
+  grid-template-rows: repeat(7, 13px);
+  grid-auto-flow: column;
+  grid-auto-columns: 13px;
+  gap: 4px;
+  width: max-content;
+}
+.hm-cell {
+  width: 13px;
+  height: 13px;
+  border-radius: 3.5px;
+  background: var(--surface-pill);
+  border: 1px solid color-mix(in srgb, var(--glass-border) 55%, transparent);
+  transition: transform 130ms var(--ease-out);
+}
+.hm-cell:hover { transform: scale(1.25); }
+.hm-cell.lv-1 { background: color-mix(in srgb, var(--accent) 28%, var(--surface-pill)); border-color: transparent; }
+.hm-cell.lv-2 { background: color-mix(in srgb, var(--accent) 52%, var(--surface-pill)); border-color: transparent; }
+.hm-cell.lv-3 { background: color-mix(in srgb, var(--accent) 78%, var(--surface-pill)); border-color: transparent; }
+.hm-cell.lv-4 { background: var(--accent); border-color: transparent; box-shadow: 0 0 8px color-mix(in srgb, var(--accent) 45%, transparent); }
+
+.ach-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(225px, 1fr));
+  gap: 9px;
+}
+.ach-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 13px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+  opacity: 0.62;
+}
+.ach-card.unlocked {
+  opacity: 1;
+  background: color-mix(in srgb, var(--accent) 7%, var(--glass-card));
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--glass-border));
+}
+.ach-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--surface-pill);
+  color: var(--t3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.ach-card.unlocked .ach-ico {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.fps-ring-box {
+  position: relative;
+  width: 104px;
+  height: 104px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.fps-ring-box svg {
+  transform: rotate(-90deg);
+}
+.fps-ring-center {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.fps-hw-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+}
+.fps-hw-chip {
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+}
+
+.cart-float-bar {
+  position: sticky;
+  bottom: 10px;
+  z-index: 30;
+  margin-top: 8px;
+  padding: 10px 16px;
+  border-radius: 16px;
+  background: var(--glass-modal);
+  border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--glass-border));
+  box-shadow: var(--modal-shadow);
+  backdrop-filter: blur(26px) saturate(180%);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cfg-split {
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 360px;
+}
+.cfg-file-list {
+  max-height: 430px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.cfg-file-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--glass-subtle);
+  border: 1px solid transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 12px;
+  color: var(--t2);
+  transition: background 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+.cfg-file-btn:hover { background: var(--surface-pill); color: var(--t1); }
+.cfg-file-btn.active {
+  background: var(--accent-soft);
+  border-color: color-mix(in srgb, var(--accent) 42%, transparent);
+  color: var(--accent);
+  font-weight: 700;
+}
+
+.relay-bench-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(235px, 1fr));
+  gap: 7px;
+  max-height: 210px;
+  overflow-y: auto;
+}
+.relay-bench-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 11px;
+  background: var(--glass-subtle);
+  border: 1px solid var(--glass-border);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 140ms var(--ease-out), background 140ms var(--ease-out);
+}
+.relay-bench-item:hover { border-color: var(--glass-border-hover); }
+.relay-bench-item.active {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--glass-subtle));
+}
+
+.diff-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
 /* Utility Flex Helpers */
 .row { display: flex; align-items: center; gap: 8px; }
 .row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }

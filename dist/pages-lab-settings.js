@@ -14,7 +14,8 @@ const LAB_TOOLS = [
   { id: 'quiz',     name: 'NCRE 二级 Python 刷题', desc: '内置 620 道完整题库 · 6 视图（含 120 分钟 100 分全真模拟考与本机 Python 判题）', cat: '学习', ic: 'book' },
   { id: 'ai',       name: 'AI 工具管理器',    desc: '检测 OpenClaw / Claude Code / DSH，支持一键检查更新、全部更新与桌面快捷方式', cat: '工具', ic: 'wrench' },
   { id: 'nbt',      name: 'NBT 结构浏览器',   desc: '纯 Rust 离线解析 level.dat / servers.dat / .nbt，支持树形展开、搜索过滤与 JSON 导出', cat: '世界', ic: 'database' },
-  { id: 'p2p',      name: 'P2P 联机房间',     desc: '内嵌 EasyTier 免管理员局域网隧道，自动扫描开服端口、一键生成邀请码、游戏内自动发现房间', cat: '联机', ic: 'radio' },
+  { id: 'p2p',      name: 'P2P 联机房间',     desc: '内嵌 EasyTier 免管理员局域网隧道，公益节点并发测速优选、一键邀请码与自动局域网广播', cat: '联机', ic: 'radio' },
+  { id: 'diff',     name: '实例 Mod 对比器',  desc: '左右并排对比任意两个本地实例的 Mod 差异与版本差异，一键同步复制缺失模组', cat: '工具', ic: 'gitBranch' },
 ];
 
 export function renderLabGridCards(S) {
@@ -300,6 +301,8 @@ export function renderLabToolDetail(S) {
     body = renderNbtExplorer(S);
   } else if (tool === 'p2p') {
     body = renderP2pRoom(S);
+  } else if (tool === 'diff') {
+    body = renderInstanceDiffTool(S);
   }
 
   return `<div class="page-pad">
@@ -437,19 +440,46 @@ function renderP2pRoom(S) {
             </div>
 
             <div class="row" style="gap:10px;flex-wrap:wrap">
-              <div style="width:150px">
+              <div style="width:130px">
                 <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">本地游戏端口</div>
                 <input class="glass-input mono" style="width:100%" value="${esc(S.p2pHostPort || '25565')}" data-bind="p2pHostPort" placeholder="25565" />
               </div>
-              <div class="flex-1" style="min-width:220px">
-                <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">公网中继节点（打洞协调 + 兜底转发）</div>
+              <div class="flex-1" style="min-width:200px">
+                <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">主公网中继节点（打洞协调 + 兜底）</div>
                 <input class="glass-input mono" style="width:100%" value="${esc(S.p2pRelayUrl || 'tcp://public.easytier.top:11010')}" data-bind="p2pRelayUrl" placeholder="tcp://public.easytier.top:11010" />
               </div>
+              <div class="flex-1" style="min-width:190px">
+                <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">备用中继节点（双节点容灾，可选）</div>
+                <input class="glass-input mono" style="width:100%" value="${esc(S.p2pBackupRelay || '')}" data-bind="p2pBackupRelay" placeholder="如 wss://public.easytier.top:11012" />
+              </div>
             </div>
+
+            <!-- Auto-Benchmark Public Relays -->
+            <div class="inset-card col" style="padding:11px 14px;gap:8px">
+              <div class="row-between" style="flex-wrap:wrap;gap:6px">
+                <div class="row" style="gap:6px"><span style="color:var(--accent);display:flex">${icon('activity', 14)}</span><b style="font-size:12.5px">公益中继自动并发测速优选</b></div>
+                <button class="btn-ghost btn-sm active" data-act="p2p-bench-relays" ${S.p2pBenching ? 'disabled' : ''}>${icon('refresh', 12)} ${S.p2pBenching ? '并发测速中...' : '一键测速并选最快节点'}</button>
+              </div>
+              ${(S.p2pRelayProbes || []).length ? `<div class="relay-bench-grid">
+                ${S.p2pRelayProbes.map((rp) => {
+                  const isSel = (S.p2pRelayUrl || '').toLowerCase() === rp.url.toLowerCase();
+                  const pCls = !rp.online ? 'bad' : (rp.latency_ms <= 80 ? 'good' : 'mid');
+                  return `<button class="relay-bench-item ${isSel ? 'active' : ''}" data-act="p2p-set-relay" data-val="${esc(rp.url)}" title="${esc(rp.url)}">
+                    <div class="flex-1 truncate">
+                      <div class="truncate" style="font-size:12px;font-weight:700;color:var(--t1)">${esc(rp.label)}</div>
+                      <div class="truncate mono" style="font-size:10px;color:var(--t3)">${esc(rp.region)} · ${esc(rp.url.replace(/^[a-z]+:\/\//, ''))}</div>
+                    </div>
+                    <span class="ping-pill ${pCls}">${rp.online ? `${rp.latency_ms} ms` : '超时'}</span>
+                  </button>`;
+                }).join('')}
+              </div>` : `<div style="font-size:11.5px;color:var(--t3)">点击右侧按钮，自动拉取 EasyTier 社区公益节点并并发测试 TCP/WSS 延迟，优先避开晚高峰拥堵节点。</div>`}
+            </div>
+
             <div class="row" style="gap:8px;flex-wrap:wrap">
               <button class="btn-primary" style="padding:8px 20px" data-act="p2p-start-host" ${!st.installed ? 'disabled' : ''}>${icon('radio', 14)} 创建联机房间并生成邀请码</button>
-              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="tcp://public.easytier.top:11010">默认公益服</button>
-              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="tcp://public.easytier.cn:11010">国内备用中继</button>
+              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="tcp://public.easytier.top:11010">官方 TCP</button>
+              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="wss://public.easytier.top:11012">WSS 防封端口</button>
+              <button class="btn-ghost btn-sm" data-act="p2p-set-relay" data-val="tcp://public.easytier.cn:11010">国内中继</button>
             </div>
           </div>
         ` : `
@@ -458,6 +488,11 @@ function renderP2pRoom(S) {
               <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">粘贴好友发来的 Tsuru P2P 邀请码</div>
               <input class="glass-input mono" style="width:100%" value="${esc(S.p2pInviteInput || '')}" data-bind="p2pInviteInput" placeholder="TSURU-eyJuIjoi..." />
             </div>
+            ${S.p2pInvitePreview ? `<div class="inset-card row-between" style="padding:8px 12px;font-size:11.5px;border-color:${S.p2pInvitePreview.valid ? 'color-mix(in srgb,var(--success) 40%,transparent)' : 'color-mix(in srgb,var(--danger) 40%,transparent)'}">
+              ${S.p2pInvitePreview.valid
+                ? `<span style="color:var(--success);font-weight:700">✓ 邀请码有效</span><span class="mono" style="color:var(--t2)">房主端口 ${S.p2pInvitePreview.host_port} · 中继 ${esc(S.p2pInvitePreview.relay_url)}</span>`
+                : `<span style="color:var(--danger);font-weight:600">✗ ${esc(S.p2pInvitePreview.error || '邀请码格式无效')}</span>`}
+            </div>` : ''}
             <div class="row" style="gap:10px;align-items:flex-end;flex-wrap:wrap">
               <div style="width:160px">
                 <div style="font-size:12px;font-weight:600;color:var(--t2);margin-bottom:5px">本地映射端口（防冲突自动顺延）</div>
@@ -479,6 +514,66 @@ function renderP2pRoom(S) {
         </div>
       </div>
     </div>` : ''}
+  </div>`;
+}
+
+function renderInstanceDiffTool(S) {
+  const valid = (S.instances || []).filter((i) => !i.is_broken);
+  const leftId = S.diffLeftId || valid[0]?.id || '';
+  const rightId = S.diffRightId || valid[1]?.id || valid[0]?.id || '';
+  const rep = S.diffReport;
+  const opts = valid.map((i) => ({ val: i.id, label: `${i.id} (${i.loader} · ${i.mod_count} Mod)` }));
+
+  return `<div class="glass-card col" style="padding:20px;gap:14px">
+    <div class="row-between" style="flex-wrap:wrap;gap:8px">
+      <div>
+        <div style="font-size:18px;font-weight:700">实例 Mod 对比与同步器</div>
+        <div style="font-size:12px;color:var(--t3);margin-top:2px">并排比对两个本地实例的 Mod 列表与版本号，一键同步缺失模组</div>
+      </div>
+      <button class="btn-primary" style="padding:8px 18px;font-size:12.5px" data-act="run-inst-diff" ${valid.length < 2 ? 'disabled' : ''}>${icon('gitBranch', 14)} 开始对比</button>
+    </div>
+
+    ${valid.length >= 2 ? `<div class="row" style="gap:10px;flex-wrap:wrap">
+      <div class="flex-1" style="min-width:200px">
+        <div style="font-size:11.5px;font-weight:600;color:var(--t3);margin-bottom:4px">基准实例 A</div>
+        ${renderGlassDropdown({ id: 'diff-left-dd', bindKey: 'diffLeftId', value: leftId, variant: 'tall', width: '100%', options: opts })}
+      </div>
+      <div class="flex-1" style="min-width:200px">
+        <div style="font-size:11.5px;font-weight:600;color:var(--t3);margin-bottom:4px">对比实例 B</div>
+        ${renderGlassDropdown({ id: 'diff-right-dd', bindKey: 'diffRightId', value: rightId, variant: 'tall', width: '100%', options: opts })}
+      </div>
+    </div>` : `<div class="inset-card" style="padding:22px;text-align:center;color:var(--t3)">本地至少需要 2 个有效游戏实例才能进行 Mod 对比。</div>`}
+
+    ${rep ? `
+      <div class="bisect-stats">
+        <div class="bisect-stat"><div class="lbl">共同 Mod</div><div class="val">${rep.common_count}</div></div>
+        <div class="bisect-stat"><div class="lbl">仅 A 独有</div><div class="val" style="color:var(--accent)">${rep.only_left.length}</div></div>
+        <div class="bisect-stat"><div class="lbl">仅 B 独有 / 版本差异</div><div class="val">${rep.only_right.length} / ${rep.version_diffs.length}</div></div>
+      </div>
+      <div class="diff-grid">
+        <div class="inset-card col" style="padding:12px;gap:7px">
+          <b style="font-size:13px">仅 ${esc(rep.left_id)} 独有 (${rep.only_left.length})</b>
+          ${rep.only_left.length ? rep.only_left.map((m) => `<div class="row-between" style="padding:6px 8px;border-radius:9px;background:var(--glass-card);border:1px solid var(--glass-border)">
+            <div class="flex-1 truncate"><div class="truncate" style="font-size:12px;font-weight:600">${esc(m.display_name)}</div><div class="truncate mono" style="font-size:10px;color:var(--t3)">${esc(m.version || m.file_name)}</div></div>
+            <button class="btn-ghost btn-sm" data-act="diff-copy-mod" data-path="${esc(m.path)}" data-val="${esc(rep.right_id)}">复制到 B →</button>
+          </div>`).join('') : '<div style="font-size:12px;color:var(--t3)">无独有模组</div>'}
+        </div>
+        <div class="inset-card col" style="padding:12px;gap:7px">
+          <b style="font-size:13px">仅 ${esc(rep.right_id)} 独有 (${rep.only_right.length})</b>
+          ${rep.only_right.length ? rep.only_right.map((m) => `<div class="row-between" style="padding:6px 8px;border-radius:9px;background:var(--glass-card);border:1px solid var(--glass-border)">
+            <div class="flex-1 truncate"><div class="truncate" style="font-size:12px;font-weight:600">${esc(m.display_name)}</div><div class="truncate mono" style="font-size:10px;color:var(--t3)">${esc(m.version || m.file_name)}</div></div>
+            <button class="btn-ghost btn-sm" data-act="diff-copy-mod" data-path="${esc(m.path)}" data-val="${esc(rep.left_id)}">← 复制到 A</button>
+          </div>`).join('') : '<div style="font-size:12px;color:var(--t3)">无独有模组</div>'}
+        </div>
+      </div>
+      ${rep.version_diffs.length ? `<div class="inset-card col" style="padding:12px;gap:6px">
+        <b style="font-size:13px">同名但版本不同 (${rep.version_diffs.length})</b>
+        ${rep.version_diffs.map((vd) => `<div class="row-between" style="font-size:12px;padding:5px 8px;border-radius:8px;background:var(--glass-card)">
+          <b>${esc(vd.display_name)}</b>
+          <span class="mono" style="color:var(--t3)">A: ${esc(vd.left_version || '-')} vs B: ${esc(vd.right_version || '-')}</span>
+        </div>`).join('')}
+      </div>` : ''}
+    ` : ''}
   </div>`;
 }
 

@@ -203,3 +203,60 @@ pub fn finish_bisect_keep_disabled(game_dir: &Path) -> Result<String, String> {
     let _ = fs::remove_file(state_file(game_dir));
     Ok(culprit)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn make_temp_dir(tag: &str) -> PathBuf {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("tsuru_bisect_{}_{}", tag, ts));
+        fs::create_dir_all(dir.join("mods")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn bisect_pinpoints_culprit_in_log2_rounds_and_restores_others() {
+        let dir = make_temp_dir("find");
+        for i in 1..=8 {
+            fs::write(dir.join("mods").join(format!("mod{:02}.jar", i)), b"jar").unwrap();
+        }
+        let target = "mod06.jar";
+        let mut sess = start_bisect("test-inst", &dir).unwrap();
+        assert_eq!(sess.max_rounds_est, 3);
+        let mut steps = 0;
+        while sess.status == "active" {
+            let crashed = sess.testing_half.iter().any(|m| m == target);
+            sess = step_bisect(&dir, crashed).unwrap();
+            steps += 1;
+            assert!(steps <= 4);
+        }
+        assert_eq!(sess.status, "found");
+        assert_eq!(sess.culprit.as_deref(), Some(target));
+        // Culprit must remain disabled, all other 7 must be enabled!
+        assert!(dir.join("mods").join("mod06.jar.disabled").is_file());
+        assert!(!dir.join("mods").join("mod06.jar").exists());
+        for i in [1, 2, 3, 4, 5, 7, 8] {
+            assert!(dir.join("mods").join(format!("mod{:02}.jar", i)).is_file());
+        }
+        let _ = finish_bisect_keep_disabled(&dir);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn bisect_abort_restores_every_mod() {
+        let dir = make_temp_dir("abort");
+        for i in 1..=4 {
+            fs::write(dir.join("mods").join(format!("m{}.jar", i)), b"jar").unwrap();
+        }
+        let _ = start_bisect("test-inst", &dir).unwrap();
+        let restored = abort_and_restore_bisect(&dir).unwrap();
+        assert_eq!(restored, 4);
+        for i in 1..=4 {
+            assert!(dir.join("mods").join(format!("m{}.jar", i)).is_file());
+        }
+        assert!(load_bisect_session(&dir).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

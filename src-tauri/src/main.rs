@@ -41,6 +41,8 @@ fn parse_cli() -> CliBootstrap {
             "--open-palette" => cli.open_palette = true,
             "--open-wizard" => cli.open_wizard = true,
             "--open-servers" => cli.open_servers = true,
+            "--open-telemetry" => cli.open_telemetry = true,
+            "--open-fps-doctor" => cli.open_fps_doctor = true,
             "--privacy" => cli.privacy = true,
             "--vs-tab" if i + 1 < args.len() => {
                 cli.vs_tab = Some(args[i + 1].clone());
@@ -250,8 +252,21 @@ fn main() {
             commands::p2p_download_core_cmd,
             commands::p2p_scan_lan_cmd,
             commands::p2p_start_host_cmd,
+            commands::p2p_benchmark_relays_cmd,
+            commands::p2p_preview_invite_cmd,
             commands::p2p_start_guest_cmd,
             commands::p2p_stop_cmd,
+            commands::kill_live_process_cmd,
+            commands::get_telemetry_report_cmd,
+            commands::run_fps_doctor_cmd,
+            commands::install_opt_mods_batch_cmd,
+            commands::list_resource_packs_rich_cmd,
+            commands::list_config_files_cmd,
+            commands::read_config_file_cmd,
+            commands::save_config_file_cmd,
+            commands::diff_instances_cmd,
+            commands::copy_mod_to_instance_cmd,
+            commands::export_launch_bat_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");

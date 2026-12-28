@@ -448,3 +448,410 @@ pub fn copy_image_to_clipboard(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
+
+// ── Rich Resource Packs (`pack.png` + `pack.mcmeta`) ─────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct RichResourcePack {
+    pub path: String,
+    pub name: String,
+    pub description: String,
+    pub pack_format: u32,
+    pub mc_version_hint: String,
+    pub size_kb: u64,
+    pub disabled: bool,
+    pub is_dir: bool,
+    pub icon_data_url: Option<String>,
+}
+
+fn pack_format_to_mc(fmt: u32) -> String {
+    match fmt {
+        0 => String::new(),
+        1..=3 => "1.6–1.12".into(),
+        4 => "1.13–1.14".into(),
+        5..=6 => "1.15–1.16".into(),
+        7..=8 => "1.17–1.18".into(),
+        9..=13 => "1.19.x".into(),
+        15..=22 => "1.20.x".into(),
+        32..=34 => "1.21–1.21.1".into(),
+        42..=46 => "1.21.2–1.21.4".into(),
+        55..=64 => "1.21.5+".into(),
+        n => format!("格式 {}", n),
+    }
+}
+
+fn strip_mc_codes(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        if c == '§' {
+            let _ = chars.next();
+            continue;
+        }
+        if c == '\n' || c == '\r' {
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn parse_mcmeta_json(raw: &str) -> (String, u32) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (String::new(), 0);
+    };
+    let pack = v.get("pack");
+    let fmt = pack
+        .and_then(|p| p.get("pack_format"))
+        .and_then(|n| n.as_u64())
+        .unwrap_or(0) as u32;
+    let desc_raw = pack
+        .and_then(|p| p.get("description"))
+        .map(|d| {
+            if let Some(s) = d.as_str() {
+                s.to_string()
+            } else if let Some(s) = d.get("text").and_then(|x| x.as_str()) {
+                s.to_string()
+            } else {
+                String::new()
+            }
+        })
+        .unwrap_or_default();
+    (strip_mc_codes(&desc_raw), fmt)
+}
+
+pub fn list_resource_packs_rich(game_dir: &Path) -> Vec<RichResourcePack> {
+    let dir = game_dir.join("resourcepacks");
+    let Ok(rd) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        if fname.starts_with('.') {
+            continue;
+        }
+        let is_dir = p.is_dir();
+        let low = fname.to_ascii_lowercase();
+        let disabled = low.ends_with(".disabled");
+        if !is_dir && !low.ends_with(".zip") && !low.ends_with(".zip.disabled") {
+            continue;
+        }
+        let size_kb = fs::metadata(&p).map(|m| (m.len() / 1024).max(1)).unwrap_or(1);
+        let mut description = String::new();
+        let mut pack_format = 0u32;
+        let mut icon_data_url: Option<String> = None;
+
+        if is_dir {
+            if let Ok(raw) = fs::read_to_string(p.join("pack.mcmeta")) {
+                let (d, f) = parse_mcmeta_json(&raw);
+                description = d;
+                pack_format = f;
+            }
+            if let Ok(bytes) = fs::read(p.join("pack.png")) {
+                icon_data_url = Some(format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(bytes)
+                ));
+            }
+        } else if let Ok(file) = fs::File::open(&p) {
+            if let Ok(mut zip) = zip::ZipArchive::new(file) {
+                if let Ok(mut meta_e) = zip.by_name("pack.mcmeta") {
+                    let mut buf = String::new();
+                    if std::io::Read::read_to_string(&mut meta_e, &mut buf).is_ok() {
+                        let (d, f) = parse_mcmeta_json(&buf);
+                        description = d;
+                        pack_format = f;
+                    }
+                }
+                if let Ok(mut img_e) = zip.by_name("pack.png") {
+                    let mut buf = Vec::new();
+                    if std::io::Read::read_to_end(&mut img_e, &mut buf).is_ok() && buf.len() <= 2_000_000 {
+                        icon_data_url = Some(format!(
+                            "data:image/png;base64,{}",
+                            base64::engine::general_purpose::STANDARD.encode(buf)
+                        ));
+                    }
+                }
+            }
+        }
+
+        let clean_name = strip_mc_codes(
+            fname
+                .trim_end_matches(".disabled")
+                .trim_end_matches(".zip"),
+        )
+        .trim()
+        .to_string();
+        out.push(RichResourcePack {
+            path: p.to_string_lossy().to_string(),
+            name: clean_name,
+            description,
+            pack_format,
+            mc_version_hint: pack_format_to_mc(pack_format),
+            size_kb,
+            disabled,
+            is_dir,
+            icon_data_url,
+        });
+    }
+    out.sort_by(|a, b| a.disabled.cmp(&b.disabled).then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase())));
+    out
+}
+
+// ── Mod Config File Editor (`config/*.json|*.toml|*.properties|*.cfg`) ───────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ConfigFileEntry {
+    pub path: String,
+    pub rel_path: String,
+    pub name: String,
+    pub ext: String,
+    pub size_kb: u64,
+    pub modified_label: String,
+}
+
+pub fn list_config_files(game_dir: &Path) -> Vec<ConfigFileEntry> {
+    let cfg_dir = game_dir.join("config");
+    if !cfg_dir.is_dir() {
+        return Vec::new();
+    }
+    let mut rows = Vec::new();
+    for entry in WalkDir::new(&cfg_dir).max_depth(3).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let p = entry.path();
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "json" | "json5" | "toml" | "properties" | "cfg" | "txt" | "yml" | "yaml") {
+            continue;
+        }
+        let rel = p
+            .strip_prefix(&cfg_dir)
+            .map(|r| r.to_string_lossy().replace('\\', "/"))
+            .unwrap_or_default();
+        let name = p.file_name().and_then(|s| s.to_str()).unwrap_or("").to_string();
+        let meta = fs::metadata(p).ok();
+        let size_kb = meta.as_ref().map(|m| (m.len() / 1024).max(1)).unwrap_or(1);
+        let ts = meta
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        let modified_label = chrono::DateTime::from_timestamp(ts, 0)
+            .map(|dt| dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string())
+            .unwrap_or_else(|| "-".into());
+        rows.push(ConfigFileEntry {
+            path: p.to_string_lossy().to_string(),
+            rel_path: rel,
+            name,
+            ext,
+            size_kb,
+            modified_label,
+        });
+    }
+    rows.sort_by(|a, b| a.rel_path.to_ascii_lowercase().cmp(&b.rel_path.to_ascii_lowercase()));
+    rows.into_iter().take(200).collect()
+}
+
+pub fn read_config_file(path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| format!("读取配置失败: {}", e))?;
+    if bytes.len() > 512 * 1024 {
+        return Err("配置文件大于 512 KB，建议用外部编辑器打开".into());
+    }
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+pub fn save_config_file(path: &Path, content: &str) -> Result<String, String> {
+    if !path.is_file() {
+        return Err("目标配置文件不存在".into());
+    }
+    // Automatic .bak safety copy before overwrite
+    let bak = path.with_extension(format!(
+        "{}.bak",
+        path.extension().and_then(|s| s.to_str()).unwrap_or("cfg")
+    ));
+    let _ = fs::copy(path, &bak);
+    fs::write(path, content).map_err(|e| format!("保存配置失败: {}", e))?;
+    Ok(bak.to_string_lossy().to_string())
+}
+
+// ── Instance Mod Diff & One-Click Sync ───────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffModItem {
+    pub mod_id: String,
+    pub display_name: String,
+    pub file_name: String,
+    pub version: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DiffVersionPair {
+    pub mod_id: String,
+    pub display_name: String,
+    pub left_version: String,
+    pub right_version: String,
+    pub left_path: String,
+    pub right_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstanceDiffReport {
+    pub left_id: String,
+    pub right_id: String,
+    pub left_total: usize,
+    pub right_total: usize,
+    pub common_count: usize,
+    pub only_left: Vec<DiffModItem>,
+    pub only_right: Vec<DiffModItem>,
+    pub version_diffs: Vec<DiffVersionPair>,
+}
+
+pub fn diff_two_instances(
+    left_id: &str,
+    left_game_dir: &Path,
+    right_id: &str,
+    right_game_dir: &Path,
+) -> InstanceDiffReport {
+    use crate::core::mods;
+    use std::collections::HashMap;
+    let lmods = mods::scan_mods_dir(&left_game_dir.join("mods"));
+    let rmods = mods::scan_mods_dir(&right_game_dir.join("mods"));
+
+    let key_of = |m: &mods::ModJarInfo| -> String {
+        if !m.mod_id.trim().is_empty() {
+            m.mod_id.trim().to_ascii_lowercase()
+        } else {
+            m.file_name.to_ascii_lowercase()
+        }
+    };
+
+    let lmap: HashMap<String, &mods::ModJarInfo> = lmods.iter().map(|m| (key_of(m), m)).collect();
+    let rmap: HashMap<String, &mods::ModJarInfo> = rmods.iter().map(|m| (key_of(m), m)).collect();
+
+    let mut only_left = Vec::new();
+    let mut only_right = Vec::new();
+    let mut version_diffs = Vec::new();
+    let mut common_count = 0usize;
+
+    for (k, lm) in &lmap {
+        match rmap.get(k) {
+            None => only_left.push(DiffModItem {
+                mod_id: k.clone(),
+                display_name: lm.display_name.clone(),
+                file_name: lm.file_name.clone(),
+                version: lm.version.clone(),
+                path: lm.path.to_string_lossy().to_string(),
+            }),
+            Some(rm) => {
+                common_count += 1;
+                if lm.version != rm.version && (!lm.version.is_empty() || !rm.version.is_empty()) {
+                    version_diffs.push(DiffVersionPair {
+                        mod_id: k.clone(),
+                        display_name: lm.display_name.clone(),
+                        left_version: lm.version.clone(),
+                        right_version: rm.version.clone(),
+                        left_path: lm.path.to_string_lossy().to_string(),
+                        right_path: rm.path.to_string_lossy().to_string(),
+                    });
+                }
+            }
+        }
+    }
+    for (k, rm) in &rmap {
+        if !lmap.contains_key(k) {
+            only_right.push(DiffModItem {
+                mod_id: k.clone(),
+                display_name: rm.display_name.clone(),
+                file_name: rm.file_name.clone(),
+                version: rm.version.clone(),
+                path: rm.path.to_string_lossy().to_string(),
+            });
+        }
+    }
+    only_left.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    only_right.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    version_diffs.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
+    InstanceDiffReport {
+        left_id: left_id.to_string(),
+        right_id: right_id.to_string(),
+        left_total: lmods.len(),
+        right_total: rmods.len(),
+        common_count,
+        only_left,
+        only_right,
+        version_diffs,
+    }
+}
+
+pub fn copy_mod_to_instance(src_path: &Path, dst_game_dir: &Path) -> Result<String, String> {
+    if !src_path.is_file() {
+        return Err("源 Mod 文件不存在".into());
+    }
+    let fname = src_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "无效的文件名".to_string())?;
+    let mods_dir = dst_game_dir.join("mods");
+    fs::create_dir_all(&mods_dir).map_err(|e| e.to_string())?;
+    let dest = mods_dir.join(fname);
+    fs::copy(src_path, &dest).map_err(|e| format!("同步复制失败: {}", e))?;
+    Ok(fname.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn config_editor_creates_backup_and_saves() {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let dir = PathBuf::from(std::env::temp_dir()).join(format!("tsuru_cfg_{}", ts));
+        fs::create_dir_all(dir.join("config")).unwrap();
+        let fpath = dir.join("config").join("test.json");
+        fs::write(&fpath, "{\"a\":1}").unwrap();
+
+        let files = list_config_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert_eq!(read_config_file(&fpath).unwrap(), "{\"a\":1}");
+
+        save_config_file(&fpath, "{\"a\":2}").unwrap();
+        assert_eq!(read_config_file(&fpath).unwrap(), "{\"a\":2}");
+        assert_eq!(fs::read_to_string(dir.join("config").join("test.json.bak")).unwrap(), "{\"a\":1}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn instance_diff_and_copy_mod() {
+        let ts = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = PathBuf::from(std::env::temp_dir()).join(format!("tsuru_diff_{}", ts));
+        let d1 = root.join("instA");
+        let d2 = root.join("instB");
+        fs::create_dir_all(d1.join("mods")).unwrap();
+        fs::create_dir_all(d2.join("mods")).unwrap();
+        fs::write(d1.join("mods").join("common.jar"), b"x").unwrap();
+        fs::write(d2.join("mods").join("common.jar"), b"x").unwrap();
+        fs::write(d1.join("mods").join("only_a.jar"), b"a").unwrap();
+        fs::write(d2.join("mods").join("only_b.jar"), b"b").unwrap();
+
+        let rep = diff_two_instances("A", &d1, "B", &d2);
+        assert_eq!(rep.common_count, 1);
+        assert_eq!(rep.only_left.len(), 1);
+        assert_eq!(rep.only_right.len(), 1);
+
+        copy_mod_to_instance(&d1.join("mods").join("only_a.jar"), &d2).unwrap();
+        assert!(d2.join("mods").join("only_a.jar").is_file());
+        let _ = fs::remove_dir_all(&root);
+    }
+}

@@ -196,6 +196,7 @@ export function renderVsTabBody(S) {
       ['shaderpacks', '光影', counts.shaderpacks ?? 0],
       ['worlds', '世界', counts.worlds ?? 0],
       ['screenshots', '截图', counts.screenshots ?? 0],
+      ['configs', '配置', (S.vsConfigFiles || []).length || counts.configs || 0],
       ['logs', '日志', counts.logs ?? 0],
     ];
     const sub = S.vsContentSub || 'mods';
@@ -372,6 +373,63 @@ export function renderVsTabBody(S) {
              <div style="font-size:14.5px;font-weight:700;color:var(--t1)">暂无游戏截图</div>
              <div style="font-size:12px">在游戏里按 F2 截图后，这里会自动生成高清照片墙，支持大图预览和一键复制到剪贴板。</div>
            </div>`;
+    } else if (sub === 'resourcepacks') {
+      const packs = S.vsRichPacks || [];
+      itemsHtml = packs.length
+        ? packs.map((pk) => `
+            <div class="glass-card-sm specular-card world-rich-card">
+              <div class="world-icon-box" style="width:52px;height:52px">
+                ${pk.icon_data_url ? `<img src="${pk.icon_data_url}" alt="${esc(pk.name)}" />` : icon('palette', 22)}
+              </div>
+              <div class="flex-1 truncate col" style="gap:3px">
+                <div class="row" style="gap:6px;flex-wrap:wrap">
+                  <span class="truncate" style="font-size:13.5px;font-weight:700;color:${pk.disabled ? 'var(--t3)' : 'var(--t1)'}">${esc(pk.name)}</span>
+                  ${pk.mc_version_hint ? `<span class="badge-info">${esc(pk.mc_version_hint)}</span>` : ''}
+                  ${pk.disabled ? '<span class="badge-neutral">已禁用</span>' : ''}
+                  ${pk.is_dir ? '<span class="badge-neutral">文件夹</span>' : ''}
+                </div>
+                <div class="truncate" style="font-size:11.5px;color:var(--t3)">${esc(pk.description || `${pk.size_kb} KB 资源包`)}</div>
+              </div>
+              <div class="row" style="gap:6px">
+                <button class="btn-ghost btn-sm ${!pk.disabled ? 'active' : ''}" data-act="toggle-content" data-path="${esc(pk.path)}">${pk.disabled ? '启用' : '禁用'}</button>
+                <button class="btn-danger btn-sm" data-act="del-content" data-path="${esc(pk.path)}">删除</button>
+              </div>
+            </div>`).join('')
+        : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">暂无材质资源包，可前往资源站下载或直接将 .zip 拖入窗口自动安装。</div>`;
+    } else if (sub === 'configs') {
+      const files = S.vsConfigFiles || [];
+      const qCfg = (S.vsCfgSearch || '').trim().toLowerCase();
+      const visFiles = files.filter((f) => !qCfg || f.rel_path.toLowerCase().includes(qCfg));
+      const curPath = S.vsActiveCfgPath || '';
+      itemsHtml = files.length
+        ? `<div class="cfg-split">
+            <div class="col" style="gap:8px">
+              <div class="search-box sm pill"><span style="color:var(--t3);display:flex">${icon('search', 12)}</span><input placeholder="筛选 config 文件..." value="${esc(S.vsCfgSearch || '')}" data-bind="vsCfgSearch" /></div>
+              <div class="cfg-file-list">
+                ${visFiles.map((f) => `<button class="cfg-file-btn ${curPath === f.path ? 'active' : ''}" data-act="open-cfg-file" data-path="${esc(f.path)}">
+                  <span class="truncate">${esc(f.rel_path)}</span>
+                  <span class="badge-neutral" style="font-size:9.5px;padding:1px 5px">${esc(f.ext)}</span>
+                </button>`).join('')}
+              </div>
+            </div>
+            <div class="glass-card col" style="padding:13px 15px;gap:10px">
+              ${curPath ? `
+                <div class="row-between" style="flex-wrap:wrap;gap:6px">
+                  <div class="row truncate" style="gap:6px"><span style="color:var(--accent);display:flex">${icon('fileCode', 15)}</span><b class="truncate mono" style="font-size:12.5px">${esc(files.find((x) => x.path === curPath)?.rel_path || curPath)}</b></div>
+                  <div class="row" style="gap:6px">
+                    ${curPath.toLowerCase().endsWith('.json') ? `<button class="btn-ghost btn-sm" data-act="fmt-cfg-json">格式化 JSON</button>` : ''}
+                    <button class="btn-primary btn-sm" style="min-height:30px;padding:0 13px;border-radius:999px" data-act="save-cfg-file">${icon('check', 12)} 保存（自动备份 .bak）</button>
+                  </div>
+                </div>
+                <textarea class="glass-input mono flex-1" rows="15" style="width:100%;font-size:12px;line-height:1.55;resize:vertical" data-bind="vsActiveCfgText">${esc(S.vsActiveCfgText || '')}</textarea>
+              ` : `<div class="col" style="flex:1;align-items:center;justify-content:center;color:var(--t3);gap:6px;padding:40px 16px">
+                <div style="color:var(--accent)">${icon('fileCode', 26)}</div>
+                <div style="font-size:13.5px;font-weight:700;color:var(--t1)">选择一个 Mod 配置文件开始编辑</div>
+                <div style="font-size:11.5px">支持 .json / .toml / .properties / .cfg，保存前自动生成 .bak 防改坏。</div>
+              </div>`}
+            </div>
+          </div>`
+        : `<div class="glass-card" style="padding:32px;text-align:center;color:var(--t3)">该实例的 config 目录暂无配置文件（启动带 Mod 实例后会自动生成）。</div>`;
     } else {
       itemsHtml = S.vsGenericContent.length
         ? S.vsGenericContent.map((it) => `
@@ -405,7 +463,7 @@ export function renderVsTabBody(S) {
           ${sub === 'mods' ? `<button class="btn-ghost" data-act="check-mod-updates" ${S.modUpdating ? 'disabled' : ''}>${icon('refresh', 13)} ${S.modUpdating ? '检查更新中...' : '检查 Mod 更新'}</button>` : ''}
           <button class="btn-ghost" data-act="open-active-folder">${icon('folder', 13)} 打开文件夹</button>
           <button class="btn-ghost" data-act="refresh-vs-content">${icon('refresh', 13)} 刷新</button>
-          <button class="btn-primary" style="padding:7px 15px;font-size:12px" data-act="nav" data-page="resources">${icon('plus', 13)} 添加内容</button>
+          ${sub !== 'configs' && sub !== 'logs' ? `<button class="btn-primary" style="padding:7px 15px;font-size:12px" data-act="nav" data-page="resources">${icon('plus', 13)} 添加内容</button>` : ''}
         </div>
       </div>
       <div class="col" style="gap:8px" id="vs-mods-list-slot" data-stagger-host>${itemsHtml}</div>
@@ -699,6 +757,10 @@ export function renderVsTabBody(S) {
       <div class="settings-row row-between"><span style="font-weight:600">忽略 Java 版本不匹配警告</span><button class="ios-switch ${prof.ignore_java_warning ? 'on' : ''}" data-act="toggle-vs-prof" data-key="ignore_java_warning"></button></div>
       <div class="settings-row row-between"><span style="font-weight:600">跳过资源与库完整性校验</span><button class="ios-switch ${prof.skip_integrity_check ? 'on' : ''}" data-act="toggle-vs-prof" data-key="skip_integrity_check"></button></div>
       <div class="settings-row row-between"><span style="font-weight:600">禁止此实例自动检查 Mod 更新</span><button class="ios-switch ${prof.disable_mod_update_check ? 'on' : ''}" data-act="toggle-vs-prof" data-key="disable_mod_update_check"></button></div>
+      <div class="settings-row row-between">
+        <div><div style="font-weight:600">导出独立启动脚本 (.bat)</div><div style="font-size:11.5px;color:var(--t3)">生成可双击直启该实例的 Windows 批处理脚本</div></div>
+        <button class="btn-ghost btn-sm" data-act="export-launch-bat" data-id="${esc(instId)}">${icon('fileCode', 12)} 导出 .bat</button>
+      </div>
     </div>
   </div>`;
 }
@@ -727,6 +789,7 @@ export function renderVersionSettings(S) {
         <span style="font-size:16px;font-weight:700">设置</span>
       </div>
       <div class="row">
+        <button class="btn-ghost" style="padding:7px 13px;font-size:12.5px" data-act="open-fps-doctor">${icon('activity', 13)} 帧率体检</button>
         <button class="btn-primary" style="padding:7px 16px" data-act="launch-selected">${icon('play', 13)} 启动实例</button>
         <button class="btn-circle" style="width:34px;height:34px" data-act="nav-back">${icon('close', 14)}</button>
       </div>
@@ -853,11 +916,31 @@ export function renderDefaultRightDrawer(S) {
         { title: 'Sodium', sub: '热门 Mod · 269.3M 次下载', url: 'https://modrinth.com/mod/sodium', ic: 'cpu' },
       ];
 
+  const DAILY_CHALLENGES = [
+    { t: '只用石制工具，撑过游戏里的第一夜。', sub: '先不放床，看看天亮时还能剩多少经验。', cat: '生存', diff: '中等', lv: 2 },
+    { t: '不合成铁镐，直接靠宝箱/村庄凑齐钻石装备。', sub: '探索废弃传送门、沙漠神殿或沉船寻找宝藏。', cat: '探索', diff: '困难', lv: 3 },
+    { t: '10 分钟内搭建一座至少 3 层高的火柴盒升级版木屋。', sub: '用原木框架 + 台阶屋顶，告别纯方盒子！', cat: '建筑', diff: '简单', lv: 1 },
+    { t: '带着一桶水从 Y=120 高空落地水成功。', sub: '极限操作热身，别忘了带把备用稿子。', cat: '技巧', diff: '中等', lv: 2 },
+    { t: '下矿全程不插火把，靠听声辨位或夜视采回 32 颗铁矿。', sub: '搭配「游戏优化」一键超限夜视体验更佳。', cat: '挖矿', diff: '中等', lv: 2 },
+    { t: '用红石做一个全自动甘蔗或烤肉机。', sub: '侦测器 + 活塞 + 漏斗，解放双手的开始。', cat: '红石', diff: '中等', lv: 2 },
+    { t: '驯服一只狼或猫并给它起一个专属命名牌。', sub: '把家里变成真正有烟火气的小据点。', cat: '休闲', diff: '简单', lv: 1 },
+    { t: '在不使用鞘翅的情况下徒步跨越 3 个不同生物群系。', sub: '顺手按 F2 截几张风景照放进启动器截图墙。', cat: '旅行', diff: '简单', lv: 1 },
+    { t: '在下界不使用圆石桥，靠炽足兽横渡岩浆海。', sub: '带上一根诡异菌钓竿，享受岩浆冲浪。', cat: '下界', diff: '困难', lv: 3 },
+    { t: '单次钓鱼钓出至少 1 本附魔书或马鞍。', sub: '雨天露天水面钓鱼速度更快哦。', cat: '休闲', diff: '简单', lv: 1 },
+  ];
+  const daySeed = Math.floor(Date.now() / 86400000);
+  const chIdx = (daySeed + (S.challengeOffset || 0)) % DAILY_CHALLENGES.length;
+  const ch = DAILY_CHALLENGES[chIdx];
+  const activeSkinObj = (S.skins || []).find((x) => x.is_current_account)
+    || (S.skins || []).find((x) => x.name === S.cfg.active_skin_name)
+    || (S.skins || [])[0];
+  const avatarUrl = hasAcc && !S.cfg.privacy_mode && activeSkinObj?.avatar_data_url ? activeSkinObj.avatar_data_url : '';
+
   return `
     <div>
       <div class="rd-section-title"><span>当前游玩账号</span></div>
       <button class="acc-header-card specular-card" data-act="toggle-acc-drop">
-        <div class="acc-avatar">${icon('user', 17)}</div>
+        <div class="acc-avatar" style="overflow:hidden">${avatarUrl ? `<img class="avatar-img" src="${avatarUrl}" alt="avatar" />` : icon('user', 17)}</div>
         <div class="flex-1 truncate">
           <div class="row" style="gap:6px"><span class="truncate" style="font-size:14px;font-weight:700">${esc(user)}</span>${hasAcc ? `<span class="badge-accent">${esc(S.activeAccountTag())}</span>` : '<span class="badge-neutral">点击添加</span>'}</div>
           <div class="truncate" style="font-size:10.5px;color:var(--t3);margin-top:2px">${esc(subAccText)}</div>
@@ -880,24 +963,33 @@ export function renderDefaultRightDrawer(S) {
     </div>
 
     <div>
-      <div class="rd-section-title"><span>游玩洞察</span></div>
+      <div class="rd-section-title">
+        <span>游玩洞察</span>
+        <button class="btn-ghost" style="padding:1px 8px;font-size:10px;border-radius:999px;min-height:20px" data-act="open-telemetry" title="查看近 30 周游玩热力图与 10 项成就">${icon('award', 10)} 热力图 &amp; 成就</button>
+      </div>
       <div class="kpi-grid">
-        <div class="kpi-card specular-card"><div class="kpi-label">游玩时长</div><div class="kpi-val">${fmtPlaytime(S.cfg.total_play_seconds)}</div></div>
-        <div class="kpi-card specular-card"><div class="kpi-label">启动次数</div><div class="kpi-val">${S.cfg.total_launches || 0}</div></div>
+        <div class="kpi-card specular-card" style="cursor:pointer" data-act="open-telemetry"><div class="kpi-label">游玩时长</div><div class="kpi-val">${fmtPlaytime(S.cfg.total_play_seconds)}</div></div>
+        <div class="kpi-card specular-card" style="cursor:pointer" data-act="open-telemetry"><div class="kpi-label">启动次数</div><div class="kpi-val">${S.cfg.total_launches || 0}</div></div>
         <div class="kpi-card specular-card"><div class="kpi-label">版本数</div><div class="kpi-val">${validCount}</div></div>
         <div class="kpi-card specular-card"><div class="kpi-label">模组数</div><div class="kpi-val">${curMods}</div></div>
       </div>
     </div>
 
     <div>
-      <div class="rd-section-title"><span>每日小挑战</span></div>
+      <div class="rd-section-title">
+        <span>每日小挑战</span>
+        <div class="row" style="gap:4px">
+          <button class="chrome-btn" style="width:20px;height:20px" data-act="next-challenge" title="换一个挑战">${icon('refresh', 11)}</button>
+          <button class="btn-ghost" style="padding:1px 7px;font-size:10px;border-radius:999px;min-height:20px;${S.challengeDone ? 'color:var(--accent);border-color:var(--accent)' : ''}" data-act="toggle-challenge-done">${S.challengeDone ? '已打卡 ✓' : '打卡'}</button>
+        </div>
+      </div>
       <div class="glass-card-sm specular-card col" style="padding:12px;gap:6px">
-        <div style="font-size:12.5px;font-weight:600;color:var(--t1)">只用石制工具，撑过游戏里的第一夜。</div>
-        <div style="font-size:11px;color:var(--t3)">先不放床，看看天亮时还能剩多少经验。</div>
+        <div style="font-size:12.5px;font-weight:600;color:${S.challengeDone ? 'var(--t3)' : 'var(--t1)'};text-decoration:${S.challengeDone ? 'line-through' : 'none'}">${esc(ch.t)}</div>
+        <div style="font-size:11px;color:var(--t3)">${esc(ch.sub)}</div>
         <div class="row" style="margin-top:2px">
-          <span class="badge-neutral">生存</span>
-          <span class="badge-neutral">中等</span>
-          <span class="diff-dots"><span class="diff-dot on"></span><span class="diff-dot on"></span><span class="diff-dot"></span></span>
+          <span class="badge-neutral">${esc(ch.cat)}</span>
+          <span class="badge-neutral">${esc(ch.diff)}</span>
+          <span class="diff-dots"><span class="diff-dot ${ch.lv >= 1 ? 'on' : ''}"></span><span class="diff-dot ${ch.lv >= 2 ? 'on' : ''}"></span><span class="diff-dot ${ch.lv >= 3 ? 'on' : ''}"></span></span>
         </div>
       </div>
     </div>

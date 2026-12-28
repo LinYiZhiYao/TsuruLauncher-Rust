@@ -198,7 +198,8 @@ export function renderHomeInner(S) {
              <div style="font-size:12.5px;color:var(--t3);margin-top:3px">${esc(instSubtitle(active))}</div>
            </div>
            <button class="btn-primary" style="min-height:44px;padding:0 26px;font-size:14.5px" data-act="launch-selected">${icon('play', 14)} ${en ? 'Play' : '开始游戏'}</button>
-           <button class="btn-ghost" style="min-height:42px;padding:0 18px;font-size:13.5px" data-act="nav" data-page="version-settings">${en ? 'Settings' : '版本设置'}</button>
+           <button class="btn-ghost" style="min-height:42px;padding:0 16px;font-size:13.5px" data-act="nav" data-page="version-settings">${en ? 'Settings' : '版本设置'}</button>
+           <button class="btn-circle" style="width:42px;height:42px" data-act="open-fps-doctor" title="帧率体检与硬件智能优化">${icon('activity', 16)}</button>
            <button class="btn-circle accent" style="width:42px;height:42px" data-act="nav" data-page="versions" title="选择版本">${icon('list', 16)}</button>
          </div>`
       : `<div class="glass-card specular-card hero-launch-card">
@@ -483,9 +484,12 @@ const RES_KIND_INFO = Object.fromEntries(RES_KINDS.map(([k, lbl, ic, title]) => 
 
 function renderProjectCardsBlock(S, hits) {
   const platformBadge = S.resourceSource === 'curseforge' ? 'CurseForge' : 'Modrinth';
+  const cartIds = new Set((S.resCart || []).map((x) => x.project_id));
   if (S.resourceGridView) {
-    return `<div class="res-grid" data-stagger-host>${hits.map((h) => `
-      <div class="glass-card specular-card interactive col" style="padding:13px;gap:8px;cursor:pointer;min-height:146px" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">
+    return `<div class="res-grid" data-stagger-host>${hits.map((h) => {
+      const inCart = cartIds.has(h.project_id);
+      const canCart = !String(h.project_id || '').startsWith('cf:') && S.resourceKind !== 'modpack';
+      return `<div class="glass-card specular-card interactive col" style="padding:13px;gap:8px;cursor:pointer;min-height:146px" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">
         <div class="row" style="gap:9px">
           ${h.icon_url ? `<img class="res-icon-img" style="width:38px;height:38px;border-radius:10px" src="${esc(h.icon_url)}" loading="lazy" />` : `<div class="res-icon-img row" style="width:38px;height:38px;border-radius:10px;justify-content:center;color:var(--accent);font-weight:700">${esc((h.title || 'M')[0])}</div>`}
           <div class="flex-1 truncate">
@@ -494,11 +498,15 @@ function renderProjectCardsBlock(S, hits) {
           </div>
         </div>
         <div style="font-size:11.5px;color:var(--t2);line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:33px">${esc(h.description)}</div>
-        <div class="row-between" style="margin-top:auto;gap:6px">
+        <div class="row-between" style="margin-top:auto;gap:5px">
           <span style="font-size:11px;color:var(--t3);display:inline-flex;align-items:center;gap:4px">${icon('download', 11)} ${fmtDownloads(h.downloads)}</span>
-          <button class="btn-primary btn-sm" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">+ 安装</button>
+          <div class="row" style="gap:4px">
+            ${canCart ? `<button class="btn-ghost btn-sm ${inCart ? 'active' : ''}" style="min-height:26px;padding:0 8px;font-size:11px;border-radius:999px" data-act="cart-toggle" data-id="${esc(h.project_id)}" data-title="${esc(h.title)}" data-kind="${esc(S.resourceKind)}" title="加入批量安装购物袋">${inCart ? '已选 ✓' : '+ 清单'}</button>` : ''}
+            <button class="btn-primary btn-sm" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">+ 安装</button>
+          </div>
         </div>
-      </div>`).join('')}</div>`;
+      </div>`;
+    }).join('')}</div>`;
   }
   return `<div class="col" style="gap:9px" data-stagger-host>${hits.map((h) => `
     <div class="glass-card specular-card interactive row" style="padding:12px 14px;gap:12px;cursor:pointer" data-act="open-res-detail" data-id="${esc(h.project_id)}" data-author="${esc(h.author)}">
@@ -556,6 +564,21 @@ export function renderResourcesResults(S) {
     </div>`;
   }
 
+  const cartBar = (S.resCart || []).length ? `
+    <div class="cart-float-bar">
+      <div class="row flex-1 truncate" style="gap:10px">
+        <span style="color:var(--accent);display:flex">${icon('shoppingBag', 18)}</span>
+        <div class="truncate">
+          <b style="font-size:13px">批量安装购物袋 · 已选 ${S.resCart.length} 项</b>
+          <div class="truncate" style="font-size:11px;color:var(--t3)">${esc(S.resCart.map((c) => c.title).join(' · '))}</div>
+        </div>
+      </div>
+      <div class="row" style="gap:7px;flex-shrink:0">
+        <button class="btn-ghost btn-sm" data-act="cart-clear">清空</button>
+        <button class="btn-primary btn-sm" style="min-height:34px;padding:0 16px;border-radius:999px" data-act="cart-install-all" ${S.cartInstalling ? 'disabled' : ''}>${icon('download', 13)} ${S.cartInstalling ? '批量安装中...' : `一键装入 ${esc(S.selectedInstance()?.id || '当前实例')}`}</button>
+      </div>
+    </div>` : '';
+
   // Exact WPF Featured Dual-Section (🔥 热门 + 🆕 最新) when browsing default精选 view!
   const isFeatured = !S.resourceExpandedAll && !S.resourceQuery?.trim() && !S.resourceCat && S.resourceEnv === 'all' && !S.resourceVer && S.resourcePage === 0;
   if (isFeatured) {
@@ -577,6 +600,7 @@ export function renderResourcesResults(S) {
         <div class="row" style="justify-content:center;padding:8px 0 14px">
           <button class="btn-ghost" data-act="res-expand-all">展开全部 ${S.modrinthTotalHits} 个资源</button>
         </div>
+        ${cartBar}
       </div>`;
   }
 
@@ -591,6 +615,7 @@ export function renderResourcesResults(S) {
       <span style="font-size:12px;color:var(--t3)">第 ${S.resourcePage + 1} / ${totalPages} 页 · 共 ${S.modrinthTotalHits} 条</span>
       <button class="btn-ghost" data-act="res-page-next" ${S.resourcePage + 1 >= totalPages ? 'disabled style="opacity:.4"' : ''}>下一页</button>
     </div>
+    ${cartBar}
   </div>`;
 }
 
@@ -826,10 +851,19 @@ export function renderResourceDetailTabBody(S) {
         <span style="font-size:12px;color:var(--t3)">共 ${filtered.length} 个匹配版本</span>
       </div>
       <div class="col" style="gap:8px" data-stagger-host>
-        ${shown.map((v) => `
-          <div class="glass-card-sm specular-card row" style="padding:12px 15px;gap:10px">
+        ${shown.map((v) => {
+          const actInst = S.selectedInstance();
+          const instMc = actInst?.mc_version || '';
+          const instL = (actInst?.loader || '').toLowerCase();
+          const mcOk = instMc && (v.game_versions || []).includes(instMc);
+          const lOk = !instL || instL === 'vanilla' || !(v.loaders || []).length || (v.loaders || []).some((l) => l.toLowerCase() === instL);
+          const isMatch = mcOk && lOk;
+          return `<div class="glass-card-sm specular-card row" style="padding:12px 15px;gap:10px;${isMatch ? 'border-color:color-mix(in srgb,var(--accent) 45%,var(--glass-border))' : ''}">
             <div class="flex-1 truncate">
-              <div class="truncate" style="font-weight:700;font-size:13.5px">${esc(v.name || v.version_number)}</div>
+              <div class="row" style="gap:7px">
+                <span class="truncate" style="font-weight:700;font-size:13.5px">${esc(v.name || v.version_number)}</span>
+                ${isMatch ? `<span class="badge-accent" style="font-size:10.5px">✓ 匹配当前实例</span>` : ''}
+              </div>
               <div class="row" style="margin-top:4px;flex-wrap:wrap;gap:5px">
                 ${(v.loaders || []).slice(0, 3).map((l) => `<span class="badge-accent">${esc(l)}</span>`).join('')}
                 ${(v.game_versions || []).slice(0, 4).map((g) => `<span class="badge-neutral">${esc(g)}</span>`).join('')}
@@ -837,7 +871,8 @@ export function renderResourceDetailTabBody(S) {
               </div>
             </div>
             <button class="btn-primary btn-sm" style="min-height:32px;padding:0 15px;border-radius:999px" data-act="open-install-picker" data-ver-idx="${S.detailVersions.indexOf(v)}">${icon('download', 13)} 安装</button>
-          </div>`).join('')}
+          </div>`;
+        }).join('')}
       </div>
       ${filtered.length > 20 && !S.detailShowAllVers ? `<button class="btn-ghost" style="align-self:center" data-act="show-all-detail-vers">展开全部 ${filtered.length} 个版本</button>` : ''}
     </div>`;
@@ -845,11 +880,11 @@ export function renderResourceDetailTabBody(S) {
 
   const gal = proj.gallery || [];
   return gal.length
-    ? `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:12px" data-stagger-host>${gal.map((g) => `
-        <div class="glass-card specular-card col" style="padding:10px;gap:8px;overflow:hidden">
+    ? `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:12px" data-stagger-host>${gal.map((g, gi) => `
+        <button class="glass-card specular-card interactive col" style="padding:10px;gap:8px;overflow:hidden;cursor:pointer;text-align:left" data-act="open-gallery-lightbox" data-idx="${gi}">
           <img src="${esc(g.url)}" style="width:100%;height:190px;object-fit:cover;border-radius:12px" loading="lazy" />
-          ${g.title ? `<div style="font-weight:600;font-size:13px">${esc(g.title)}</div>` : ''}
-        </div>`).join('')}</div>`
+          ${g.title ? `<div style="font-weight:600;font-size:13px;color:var(--t1)">${esc(g.title)}</div>` : ''}
+        </button>`).join('')}</div>`
     : `<div class="glass-card" style="padding:28px;text-align:center;color:var(--t3)">该项目暂无图库截图</div>`;
 }
 

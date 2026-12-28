@@ -52,9 +52,17 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![启动预加载页](docs/screenshots/splash.png)
 
-**极简首页（翡玉绿 · 浅色）** — 一体化无缝液态玻璃壳层、2026 缎面光学按钮、`Ctrl+K` 快捷命令、服务器实时探测直连、游玩洞察与 Minecraft 官方新闻
+**极简首页（翡玉绿 · 浅色）** — 一体化无缝液态玻璃壳层、2026 缎面光学按钮、真实 64×64 皮肤像素头像、顶栏运行中实时 CPU/RAM 动态胶囊与强杀、一键「帧率体检」、`Ctrl+K` 快捷命令、多服监控与动态轮换每日挑战
 
 ![首页](docs/screenshots/home.png)
+
+**帧率体检与硬件智能优化（曜石黑 · 深色）** — 零延迟读取本机 GPU / CPU / 物理内存，对当前实例自动打分（`S/A/B/C` 环形评分），一键修复堆内存、分代 ZGC、`options.txt` 瓶颈，并支持一键批量补齐 Sodium / Lithium / FerriteCore / Entity Culling / ImmediatelyFast（或 Embeddium / ModernFix）黄金优化全家桶
+
+![帧率体检](docs/screenshots/fps-doctor-dark.png)
+
+**游玩热力图与 10 项成就洞察** — 自动记录每次启动的时长、实例占比、峰值内存与崩溃次数，生成近 30 周 GitHub / Apple Fitness 风格热力图、连续打卡天数与 10 项真实数据驱动成就墙
+
+![游玩热力图与成就](docs/screenshots/telemetry.png)
 
 **极简首页（曜石黑 · 深色瓷白）** — Apple / Vercel 级极简单色「曜石黑」预设（浅色缎面黑 / 深色陶瓷白），全站按钮、开关与滑块自动感知对比度
 
@@ -64,11 +72,11 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![信息主页](docs/screenshots/dashboard-dark.png)
 
-**版本设置（美西螈风格 7 栏侧边栏）** — 通用 / 安装 / 内容与 Mod（含冲突体检 + 二分排查 + 存档 ZIP 备份 + 截图画廊） / **游戏优化（`options.txt` + Sodium + 超限夜视）** / 游戏窗口 / Java 及内存 / 启动准备七大独立模块
+**版本设置（美西螈风格 7 栏侧边栏）** — 通用 / 安装 / 内容与 Mod（含冲突体检 + 二分排查 + **材质包 `pack.png` 预览** + 存档 ZIP 备份 + 截图画廊 + **内置 Mod 配置文件编辑器**） / **游戏优化（`options.txt` + Sodium + 超限夜视）** / 游戏窗口 / Java 及内存 / 启动准备（含一键导出独立 `.bat` 启动脚本）七大独立模块
 
 ![版本设置](docs/screenshots/version-settings.png)
 
-**资源站 & 右栏 2 轴筛选** — Modrinth / CurseForge + 国内 MCIM 镜像，3 列紧凑卡片 +「热门 / 最新」双精选区块，自绘液态玻璃下拉框与右侧 18 类别 **X+Y 双轴斜向滑动筛选芯片**
+**资源站 & 批量安装购物袋** — Modrinth / CurseForge + 国内 MCIM 镜像，3 列紧凑卡片 +「热门 / 最新」双精选区块，支持 **`+ 清单` 批量安装购物袋**（选多个 Mod/材质/光影一键装入当前实例）、版本自动高亮「✓ 匹配当前实例」、图库灯箱全屏浏览与右侧 18 类别 **X+Y 双轴斜向滑动筛选芯片**
 
 ![资源站](docs/screenshots/resources.png)
 
@@ -80,9 +88,13 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![皮肤选择器](docs/screenshots/skin.png)
 
-**实验室** — 10 大本地离线与联机工具（崩溃日志分析、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考、**纯 Rust NBT 结构浏览器**、**EasyTier 免管理员 P2P 联机房间**）
+**实验室** — 11 大本地离线与联机工具（崩溃日志分析、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考、**纯 Rust NBT 结构浏览器**、**EasyTier 免管理员 P2P 联机房间 + 公益节点并发测速优选**、**实例 Mod 对比与一键同步器**）
 
 ![实验室](docs/screenshots/lab.png)
+
+**EasyTier 免管理员 P2P 联机房间** — 零公网 IP、零 UAC 端口转发，支持公益中继并发 RTT 测速优选 + 主/备双节点容灾、邀请码实时解码预览与局域网世界自动发现/重广播
+
+![P2P 联机房间](docs/screenshots/p2p.png)
 
 **设置** — 浅色 / 深色 / OLED 纯黑三模式、8 组现代珠宝强调色单行排布、GPU 实时背景高斯模糊、液态玻璃通透度调节、镜面追光开关、隐私模式（自动脱敏用户名与本地路径）与 DPAPI 加密账号导入导出
 
@@ -155,8 +167,8 @@ TsuruLauncher-Rust/
 │   ├── motion.js                  19 点谐振弹簧引擎、2 轴 FLIP 滑块、双层追光与惯性滚轮
 │   ├── app.js                     全局状态、IPC 调度、自定义玻璃下拉与快捷键引擎
 │   ├── pages-main.js              首页 / 版本选择 / 资源站 / 资源详情 / 实例库 / 下载管理
-│   ├── pages-extra.js             3D 皮肤选择器 / 6 栏版本设置 / 实时启动日志 / 右侧上下文栏
-│   ├── pages-lab-settings.js      实验室 8 工具 / NCRE 620 题刷题与模拟考 / 设置中心
+│   ├── pages-extra.js             3D 皮肤选择器 / 7 栏版本设置（含配置编辑与材质预览） / 启动日志 / 右侧栏
+│   ├── pages-lab-settings.js      实验室 11 工具（含 NBT / P2P 联机 / 实例 Mod 对比） / NCRE 620 题 / 设置中心
 │   └── assets/                    默认壁纸、图标与 Three.js WebGL 3D 皮肤预览器
 ├── src-tauri/
 │   ├── Cargo.toml                 Rust 依赖与 ThinLTO Release 配置
@@ -164,10 +176,11 @@ TsuruLauncher-Rust/
 │   ├── assets/                    内置 9 套官方默认皮肤与 620 题 NCRE Python 题库
 │   └── src/
 │       ├── main.rs                Tauri 入口、CLI 参数解析与全局文件拖放监听
-│       ├── commands.rs            全部前后端 IPC 命令桥接与无损窗口截图命令
+│       ├── commands.rs            107 项前后端 IPC 命令桥接与无损窗口截图命令
 │       └── core/                  auth / dpapi / config / minecraft / mojang / loader /
-│                                  modrinth / mods / skin / java / crash / server_ping /
-│                                  quiz / ai_tools / parity_services / win_dialog
+│                                  modrinth / mods / bisect / game_options / world_tools /
+│                                  nbt / p2p / fps_doctor / telemetry / updater / skin /
+│                                  java / crash / server_ping / quiz / ai_tools / parity_services / win_dialog
 └── docs/screenshots/              README 实机验收截图
 ```
 
@@ -179,15 +192,23 @@ TsuruLauncher-Rust/
 - **50 项前后端实测 Bug 彻底清零**：
   - **Rust 后端**：补齐 Quilt / NeoForge 完整加载器安装与 Forge / OptiFine CLI 自动安装；修复 Forge 1.17+ `--add-opens` 参数去重崩溃、MC ≤ 1.12.2 重复参数与 `--server/--port` 直连、Java 21~23 分代 ZGC 版本判断、`assets/objects` 24 路并发拉取与库 SHA-1 校验、3000 行滑动窗口防卡死日志流与 GBK 防崩；`ShellExecuteW` 原生打开链接修复微软 OAuth `&` 截断；PowerShell 对话框全量 UTF-8 修复中文路径乱码；`.mrpack` 导入导出 Zip Slip 严格拦截与加载器依赖写入；128×128 高清皮肤缩略图 UV 缩放；Modrinth `/versions?ids` 批量拉取最新 40 版本提速 30 倍（根治 MCIM 大项目详情超时空白）与完整 CurseForge 详情页支持；Mojang / BMCLAPI 版本清单双源并发竞速 + 磁盘离线缓存；版本目录 `WalkDir` 深度扩容至 6 层自动发现官方内置 Java 运行时。
   - **前端全页面**：修复 Modrinth 一键安装 `primary_file_url`、崩溃日志 `explanation`/`fix_hint`、NCRE 620 题统计/真题筛选/Fisher-Yates 真乱序/自动判题、最近世界存档字段、AI 工具本地版本号、模组大小与版本显示、版本设置真正按实例独立持久化、下载失败任务真实重试、安装进度与后台配置实时事件同步、弹窗缩放态 FLIP 滑块像素级对齐、滚轮惯性与拖动滚动条冲突。
-- **8 大重磅旗舰进阶功能**：
+- **16 大重磅旗舰创新功能**：
+  - **帧率体检与硬件智能优化（FPS Doctor）**：零延迟通过 Win32 注册表与 `sysinfo` 识别本机显卡/CPU/物理内存，对当前实例输出 `0–100` 环形评分（`S/A/B/C`），一键修复堆内存、分代 ZGC、`options.txt` 帧率瓶颈，并支持按当前加载器（Fabric/Quilt 或 Forge/NeoForge）一键批量补齐 Sodium / Lithium / FerriteCore / Entity Culling / ImmediatelyFast（或 Embeddium / ModernFix）优化全家桶。
+  - **游玩热力图 & 10 项真实成就墙**：后台持久化记录每次启动的时长、实例占比、峰值内存与崩溃次数，在弹窗内呈现近 30 周 GitHub 风格活跃度热力图、连续打卡天数、实例时长分布与 10 项真实数据驱动成就。
+  - **顶栏实时性能灵动胶囊 & 卡死强杀**：游戏运行期间每 2 秒采样单进程真实内存（RSS GB）、CPU 占比与运行时长显示在顶栏状态胶囊，卡死时可一键「强杀」整棵进程树。
+  - **资源站「批量安装购物袋」+ 智能兼容高亮 + 图库灯箱**：浏览资源站可点 `+ 清单` 把多个 Mod / 资源包 / 光影加入底部悬浮购物袋一键装入当前实例；资源详情自动高亮 `✓ 匹配当前实例` 的兼容版本，图库支持高清灯箱 + 方向键切图。
+  - **资源包 `pack.png` 富卡片 + 内置 Mod 配置文件编辑器 + 导出 `.bat`**：直接解析 `.zip`/文件夹资源包的真实图标、`pack.mcmeta` 简介与 MC 版本标签；版本设置新增「配置」分栏，分栏编辑 `config/*.json|toml|properties|cfg`（支持 JSON 一键格式化，保存前自动备份 `.bak` 防改坏）；启动准备支持一键导出独立双击 `.bat` 脚本。
+  - **实验室第 11 工具 · 实例 Mod 对比与同步器**：左右并排对比任意两个本地实例的共同 Mod、各自独有 Mod 与同名版本差异，一键把独有 Mod 跨实例复制同步。
+  - **真实 64×64 像素皮肤头像 & 10 题动态每日挑战**：右侧栏自动从当前账号皮肤截取正面 + 帽子层叠加渲染高清像素头像；每日挑战扩展为 10 题轮换池并支持换题与打卡。
+  - **EasyTier P2P 联机房间升级（并发中继测速 + 双节点容灾 + 邀请码预检）**：内置 TCP / WS / WSS 多协议社区公益节点并发测速优选（自动规避晚高峰拥堵或端口限制），支持主/备双中继容灾与访客端粘贴邀请码实时解码预检；保持零 UAC `--no-tun` 端口转发与局域网广播。
   - **Mod 二分排查助手（Binary Search Bisect）**：整合包一启就崩时，状态持久化至 `tsuru_bisect.json`，自动将启用 Mod 折半禁用/恢复，每轮仅需点「正常 / 崩溃」，6 轮即可从 60+ 模组精准锁定问题 Mod 并自动恢复其余全部模组。
   - **游戏设置可视化调优（`options.txt` + `optionsof.txt` + Sodium）**：版本设置新增「游戏优化」独立分栏，免进游戏直接可视化调校渲染/模拟距离、帧率上限、画质、粒子、语言、FOV、**Gamma 超限夜视 1000%**、Sodium 剔除管线与 4 套一键预设（无损回写不丢未知键）。
-  - **EasyTier 免管理员 P2P 联机房间**：一键下载内嵌 EasyTier 核心，采用 `--no-tun` 子网代理 + 端口转发（零 UAC、免装虚拟网卡），房主端自动嗅探 Minecraft 局域网开放端口（UDP `224.0.2.60:4445`）并生成紧凑 `TSURU-...` 邀请码；访客端自动在本地重广播到游戏「多人游戏 → 局域网世界」并支持一键直连进房与实时 P2P/中继延迟监控。
   - **Mod 冲突体检与前置勾选**：离线解析 Fabric / Quilt / Forge / NeoForge 模组清单，一键体检重复 ID、加载器不兼容、显式 `breaks` 冲突与缺失前置（一键禁用冲突副本或直跳资源站补装）；资源安装弹窗新增批量解析前置依赖勾选清单（自动标注已安装状态）。
   - **存档富信息 + 一键 ZIP 备份还原 + 截图画廊**：纯 Rust 零外部依赖 NBT 解析器直接读取 `level.dat` 呈现世界图标、模式、难度、天数、版本与一键复制种子，支持跳过 `session.lock` 热备份 ZIP 与防误删回收站还原；游戏截图 3 列高清照片墙支持大图灯箱预览与一键复制图片到 Windows 剪贴板。
   - **多服务器监控台 & `servers.dat` 一键导入**：右侧栏新增服务器收藏与快捷切换，支持并发探测全列表 MOTD / 图标 / 延迟 / 在线人数，直接读取游戏 `servers.dat` 同步多人服。
   - **应用内 SHA-256 校验安全热更**：GitHub Releases 检查更新后支持流式下载安装包、实时进度条、严格比对 `SHA256SUMS.txt` 防篡改校验并自动拉起安装向导。
   - **实验室第 9 工具 · NBT 结构浏览器**：自动识别 GZip / ZLib / Raw NBT，支持一键加载本机 `level.dat` / `servers.dat`、实时搜索过滤、色标树形展开与 JSON 导出。
+  - **核心 Rust 单元测试护航**：覆盖 NBT 解析、Mod 二分排查闭环、无损 `options.txt`/Sodium 回写、P2P 双中继邀请码、配置 `.bak` 备份、实例 Mod 对比与 FPS Doctor 评分模型（`cargo test` 全量通过）。
 - **全量功能 1:1 对齐 WPF v1.2.0**：微软正版 / 外置 / 离线登录（DPAPI 加密）、多实例管理、全加载器安装、Modrinth / CurseForge + MCIM 国内镜像双源资源站、`.mrpack` 拖放导入导出、Three.js 3D 皮肤预览与自动续期上传、6 栏版本设置、服务器 Ping 直连、`Ctrl+K` 快捷命令面板、实时启动日志与 `mclo.gs` 脱敏分享、实验室 9 工具与 620 题 NCRE Python 刷题模拟考。
 - **极致原生体积与零警告编译**：Rust ThinLTO 优化输出轻量化单文件可执行程序，全库 **0 编译警告 / 0 错误**，内置隐私模式用户名与路径全脱敏。
 
