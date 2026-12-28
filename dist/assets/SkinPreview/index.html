@@ -662,25 +662,49 @@ el.addEventListener('pointerup', (e) => {
   el.releasePointerCapture?.(e.pointerId);
 });
 
-// ── idle 动画（对应 Axolotl 的 baseAnimation: 'idle'）─────────────
+// ── 动作系统（idle 呼吸 / walk 行走 / spin 旋转展示 / freeze 静止定格）──
 const IDLE_PERIOD = 2.6;
 const clock = new THREE.Clock();
+let motionMode = 'idle';
 
 function tick() {
   requestAnimationFrame(tick);
   const dt = clock.getDelta();
-  if (mixer) mixer.update(dt);
+  if (motionMode !== 'freeze' && mixer) {
+    mixer.update(motionMode === 'walk' ? dt * 2.2 : dt);
+  }
   const t = clock.getElapsedTime();
-  const swing = Math.sin((t / IDLE_PERIOD) * Math.PI * 2);
+
+  if (motionMode === 'spin' && !dragging) {
+    yaw = (yaw + dt * 48) % 360;
+    model.rotation.y = THREE.MathUtils.degToRad(yaw);
+  }
 
   if (joints) {
-    joints.armR.rotation.x = swing * THREE.MathUtils.degToRad(5);
-    joints.armL.rotation.x = -swing * THREE.MathUtils.degToRad(5);
-    joints.legR.rotation.x = -swing * THREE.MathUtils.degToRad(2.5);
-    joints.legL.rotation.x = swing * THREE.MathUtils.degToRad(2.5);
-    joints.head.rotation.x = Math.sin((t / IDLE_PERIOD) * Math.PI) * THREE.MathUtils.degToRad(1.2);
-    // 披风轻轻飘（比身体慢一点、幅度小一点）
-    joints.cape.rotation.x = Math.sin((t / IDLE_PERIOD) * Math.PI * 0.75) * THREE.MathUtils.degToRad(1.8);
+    if (motionMode === 'freeze') {
+      joints.armR.rotation.x = THREE.MathUtils.degToRad(4);
+      joints.armL.rotation.x = THREE.MathUtils.degToRad(-4);
+      joints.legR.rotation.x = 0;
+      joints.legL.rotation.x = 0;
+      joints.head.rotation.x = 0;
+      joints.cape.rotation.x = THREE.MathUtils.degToRad(4);
+    } else if (motionMode === 'walk') {
+      const wSwing = Math.sin(t * 7.2);
+      joints.armR.rotation.x = wSwing * THREE.MathUtils.degToRad(34);
+      joints.armL.rotation.x = -wSwing * THREE.MathUtils.degToRad(34);
+      joints.legR.rotation.x = -wSwing * THREE.MathUtils.degToRad(32);
+      joints.legL.rotation.x = wSwing * THREE.MathUtils.degToRad(32);
+      joints.head.rotation.x = Math.sin(t * 3.6) * THREE.MathUtils.degToRad(3);
+      joints.cape.rotation.x = THREE.MathUtils.degToRad(14 + Math.sin(t * 7.2) * 5);
+    } else {
+      const swing = Math.sin((t / IDLE_PERIOD) * Math.PI * 2);
+      joints.armR.rotation.x = swing * THREE.MathUtils.degToRad(5);
+      joints.armL.rotation.x = -swing * THREE.MathUtils.degToRad(5);
+      joints.legR.rotation.x = -swing * THREE.MathUtils.degToRad(2.5);
+      joints.legL.rotation.x = swing * THREE.MathUtils.degToRad(2.5);
+      joints.head.rotation.x = Math.sin((t / IDLE_PERIOD) * Math.PI) * THREE.MathUtils.degToRad(1.2);
+      joints.cape.rotation.x = Math.sin((t / IDLE_PERIOD) * Math.PI * 0.75) * THREE.MathUtils.degToRad(1.8);
+    }
   }
   renderer.render(scene, camera);
   // 【一次性诊断】把相机/画布/模型真实世界尺寸打出来，定位「画面里那个大的」到底是什么
@@ -763,6 +787,9 @@ window.skinPreview = {
   setYaw(deg) {
     yaw = deg;
     model.rotation.y = THREE.MathUtils.degToRad(yaw);
+  },
+  setMotion(mode) {
+    motionMode = ['idle', 'walk', 'spin', 'freeze'].includes(mode) ? mode : 'idle';
   },
   /** 渲染完成回调（C# 用它知道可以截图了） */
   onReady(fn) { onModelReady = fn; },

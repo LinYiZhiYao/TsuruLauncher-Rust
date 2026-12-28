@@ -88,13 +88,17 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![实例库](docs/screenshots/download.png)
 
-**皮肤选择器** — Three.js WebGL 3D 角色实时预览（支持拖动旋转、正背面切换、Slim/Classic 切换、64×64 PNG 拖放导入、**按正版玩家名一键拉取 3D 皮肤**与正版账号上传同步）
+**皮肤选择器** — Three.js WebGL 3D 角色实时预览（支持拖动旋转、正背面切换、Slim/Classic 切换、**4 动作模式：呼吸/行走/旋转/定格**、**一键导出透明背景 3D 立绘 PNG**、64×64 PNG 拖放导入、**按正版玩家名一键拉取 3D 皮肤**与正版账号上传同步）
 
 ![皮肤选择器](docs/screenshots/skin.png)
 
-**实验室** — 11 大本地离线与联机工具（崩溃日志分析、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考、**纯 Rust NBT 结构浏览器**、**EasyTier 免管理员 P2P 联机房间 + 公益节点并发测速优选**、**实例 Mod 对比与一键同步器**）
+**实验室** — 12 大本地离线与联机工具（崩溃日志分析 + AI 脱敏提问包、JVM 参数生成、渐变文字、颜色转换、种子与离线 UUID、文本编码、AI 工具管理器、620 题 NCRE 二级 Python 刷题与 100 分全真模拟考、**纯 Rust NBT 结构浏览器**、**EasyTier 免管理员 P2P 联机房间 + 公益节点并发测速优选**、**实例 Mod 对比与一键同步器**、**主世界↔下界 1:8 坐标/区块换算与像素圆环建筑蓝图生成器**）
 
 ![实验室](docs/screenshots/lab.png)
+
+**坐标换算与像素圆环建筑蓝图（曜石黑 · 深色）** — 主世界↔下界 1:8 传送门坐标、Chunk 区块与 `.mca` 区域文件即时换算，内置实时像素圆环/圆盘建筑网格、对称轴线与方块组数统计
+
+![坐标与像素圆环蓝图](docs/screenshots/coords-dark.png)
 
 **EasyTier 免管理员 P2P 联机房间** — 零公网 IP、零 UAC 端口转发，支持公益中继并发 RTT 测速优选 + 主/备双节点容灾、邀请码实时解码预览与局域网世界自动发现/重广播
 
@@ -176,7 +180,7 @@ TsuruLauncher-Rust/
 │   ├── app.js                     全局状态、IPC 调度、自定义玻璃下拉与快捷键引擎
 │   ├── pages-main.js              首页 / 版本选择 / 资源站 / 资源详情 / 实例库 / 下载管理
 │   ├── pages-extra.js             3D 皮肤选择器 / 7 栏版本设置（含配置编辑与材质预览） / 启动日志 / 右侧栏
-│   ├── pages-lab-settings.js      实验室 11 工具（含 NBT / P2P 联机 / 实例 Mod 对比） / NCRE 620 题 / 设置中心
+│   ├── pages-lab-settings.js      实验室 12 工具（含 NBT / P2P / 实例对比 / 坐标圆环蓝图） / NCRE 620 题 / 设置中心
 │   └── assets/                    默认壁纸、图标与 Three.js WebGL 3D 皮肤预览器
 ├── src-tauri/
 │   ├── Cargo.toml                 Rust 依赖与 ThinLTO Release 配置
@@ -184,7 +188,7 @@ TsuruLauncher-Rust/
 │   ├── assets/                    内置 9 套官方默认皮肤与 620 题 NCRE Python 题库
 │   └── src/
 │       ├── main.rs                Tauri 入口、CLI 参数解析与全局文件拖放监听
-│       ├── commands.rs            117 项前后端 IPC 命令桥接与无损窗口截图命令
+│       ├── commands.rs            118 项前后端 IPC 命令桥接与无损窗口截图命令
 │       └── core/                  auth / dpapi / config / minecraft / mojang / loader /
 │                                  modrinth / mods / bisect / game_options / world_tools /
 │                                  nbt / p2p / fps_doctor / telemetry / storage / share_code / updater /
@@ -200,7 +204,11 @@ TsuruLauncher-Rust/
 - **50 项前后端实测 Bug 彻底清零**：
   - **Rust 后端**：补齐 Quilt / NeoForge 完整加载器安装与 Forge / OptiFine CLI 自动安装；修复 Forge 1.17+ `--add-opens` 参数去重崩溃、MC ≤ 1.12.2 重复参数与 `--server/--port` 直连、Java 21~23 分代 ZGC 版本判断、`assets/objects` 24 路并发拉取与库 SHA-1 校验、3000 行滑动窗口防卡死日志流与 GBK 防崩；`ShellExecuteW` 原生打开链接修复微软 OAuth `&` 截断；PowerShell 对话框全量 UTF-8 修复中文路径乱码；`.mrpack` 导入导出 Zip Slip 严格拦截与加载器依赖写入；128×128 高清皮肤缩略图 UV 缩放；Modrinth `/versions?ids` 批量拉取最新 40 版本提速 30 倍（根治 MCIM 大项目详情超时空白）与完整 CurseForge 详情页支持；Mojang / BMCLAPI 版本清单双源并发竞速 + 磁盘离线缓存；版本目录 `WalkDir` 深度扩容至 6 层自动发现官方内置 Java 运行时。
   - **前端全页面**：修复 Modrinth 一键安装 `primary_file_url`、崩溃日志 `explanation`/`fix_hint`、NCRE 620 题统计/真题筛选/Fisher-Yates 真乱序/自动判题、最近世界存档字段、AI 工具本地版本号、模组大小与版本显示、版本设置真正按实例独立持久化、下载失败任务真实重试、安装进度与后台配置实时事件同步、弹窗缩放态 FLIP 滑块像素级对齐、滚轮惯性与拖动滚动条冲突。
-- **24 大重磅旗舰创新功能**：
+- **28 大重磅旗舰创新功能**：
+  - **流式下载字节级实时进度与 MB/s 速率**：升级底层资源下载为异步流式分块拉取，下载队列实时呈现精确百分比、已下载/总 MB 与即时速率（`KB/s` / `MB/s`）。
+  - **本地单人世界 QuickPlay 一键直进**：在「版本设置 → 世界」富信息存档卡片直接点击「直进世界」，通过 MC 1.20+ `--quickPlaySingleplayer` 跳过标题画面秒进指定存档。
+  - **3D 皮肤动作台（呼吸/行走/旋转/定格）& 透明立绘 PNG 导出**：Three.js 3D 预览新增 4 种姿态动作切换，支持一键导出无背景高清 3D 角色立绘 PNG（做头像/视频封面利器）。
+  - **实验室第 12 工具 · 坐标换算与像素圆环建筑蓝图**：主世界↔下界 1:8 坐标、Chunk 区块与 `.mca` 区域文件实时换算 + `/tp` 指令一键复制；内置可调半径（3~36 格）空心/实心像素圆环建筑蓝图，自动显示中心对称轴、顶边格数与方块组数（`×64`）。
   - **实例 Mod 轻量化分享码（`TSURU-MODS-...`）**：免打包上传几百 MB 整合包！单次批量识别已装模组 SHA-1 指纹并 Deflate 压缩成极简文本码，发微信/QQ/Discord 给好友粘贴即可 4 线程并发同步完全一致的 Mod 组合（配合 EasyTier P2P 联机房间，两步零门槛开黑）。
   - **一键精选配方中心（Starter Recipes）**：内置「极致高帧电竞」「电影级光影画质」「生电红石效率」「原版增强 QoL」4 套精选方案，按当前实例加载器（Fabric/Quilt 或 Forge/NeoForge）自动适配并实时检测已装状态，4 线程并发极速装齐。
   - **按正版玩家名一键拉取 3D 皮肤**：皮肤选择器输入任意 Minecraft Java 正版用户名即从 Mojang 官方接口拉取皮肤纹理并直接载入 Three.js 3D 预览与本地皮肤库。

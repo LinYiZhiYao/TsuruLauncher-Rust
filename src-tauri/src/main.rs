@@ -281,6 +281,7 @@ fn main() {
             commands::apply_instance_share_code_cmd,
             commands::list_starter_recipes_cmd,
             commands::fetch_skin_by_username_cmd,
+            commands::save_skin_render_png_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");

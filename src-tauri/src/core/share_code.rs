@@ -389,7 +389,11 @@ pub fn list_starter_recipes(loader: &str, game_dir: &Path) -> Vec<StarterRecipeB
         StarterRecipeBundle {
             id: "technical".into(),
             title: "生电红石效率包".into(),
-            subtitle: "Litematica 蓝图投影、MiniHUD、Tweakeroo 与 Carpet 一键配齐".into(),
+            subtitle: if is_forge {
+                "JEI 合成查询、Jade 方块状态、饱和度与背包整理效率套件".into()
+            } else {
+                "Litematica 蓝图投影、MiniHUD、Tweakeroo 与 Carpet 一键配齐".into()
+            },
             badge: "硬核生电".into(),
             icon: "cpu".into(),
             supported,

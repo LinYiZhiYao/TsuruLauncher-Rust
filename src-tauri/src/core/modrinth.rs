@@ -702,6 +702,21 @@ pub async fn install_specific_file(
     target_dir: &Path,
     prefer_mcim: bool,
 ) -> Result<PathBuf, String> {
+    install_specific_file_streamed(file_url, filename, kind, target_dir, prefer_mcim, |_, _, _| {}).await
+}
+
+/// Streams a specific file URL with live byte-level progress & KB/s speed callback + MCIM failover.
+pub async fn install_specific_file_streamed<F>(
+    file_url: &str,
+    filename: &str,
+    kind: ProjectKind,
+    target_dir: &Path,
+    prefer_mcim: bool,
+    mut on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(u64, u64, f64),
+{
     let client = build_download_client();
     let mirrored = file_url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top");
     let urls: Vec<&str> = if mirrored == file_url {
@@ -715,8 +730,33 @@ pub async fn install_specific_file(
     let mut last_err = String::new();
     for u in urls {
         match client.get(u).send().await {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(bytes) = r.bytes().await {
+            Ok(mut r) if r.status().is_success() => {
+                let total = r.content_length().unwrap_or(0);
+                let mut buf = Vec::with_capacity(if total > 0 && total < 64 * 1024 * 1024 { total as usize } else { 65536 });
+                let started = std::time::Instant::now();
+                let mut last_emit = std::time::Instant::now();
+                let mut stream_ok = true;
+                while let Some(ch_res) = r.chunk().await.transpose() {
+                    match ch_res {
+                        Ok(ch) => {
+                            buf.extend_from_slice(&ch);
+                            if last_emit.elapsed().as_millis() >= 90 {
+                                let secs = started.elapsed().as_secs_f64().max(0.05);
+                                let kbps = (buf.len() as f64 / 1024.0) / secs;
+                                on_progress(buf.len() as u64, total, kbps);
+                                last_emit = std::time::Instant::now();
+                            }
+                        }
+                        Err(e) => {
+                            last_err = e.to_string();
+                            stream_ok = false;
+                            break;
+                        }
+                    }
+                }
+                if stream_ok {
+                    let secs = started.elapsed().as_secs_f64().max(0.05);
+                    on_progress(buf.len() as u64, total.max(buf.len() as u64), (buf.len() as f64 / 1024.0) / secs);
                     let dest_dir = target_dir.join(kind.install_subdir());
                     tokio::fs::create_dir_all(&dest_dir).await.map_err(|e| e.to_string())?;
                     let safe_name = Path::new(filename)
@@ -724,7 +764,7 @@ pub async fn install_specific_file(
                         .and_then(|n| n.to_str())
                         .unwrap_or("resource.bin");
                     let out_path = dest_dir.join(safe_name);
-                    tokio::fs::write(&out_path, &bytes).await.map_err(|e| e.to_string())?;
+                    tokio::fs::write(&out_path, &buf).await.map_err(|e| e.to_string())?;
                     return Ok(out_path);
                 }
             }

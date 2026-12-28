@@ -22,6 +22,7 @@ import {
 import {
   renderLab, renderLabList, renderLabGridCards, renderLabToolDetail,
   renderCrashResultsHtml, computeLabJvmArgs, renderNbtTreeNode, renderSettings,
+  renderCoordsReadoutHtml, renderCircleBlueprintHtml,
 } from './pages-lab-settings.js';
 
 const { invoke } = window.__TAURI__.core;
@@ -187,6 +188,12 @@ const S = {
   skinTab: 'saved',
   selectedSkinIdx: 0,
   skinUploading: false,
+  skinMotion: 'idle',
+  coordsDir: 'ow2n',
+  coordsX: '1280',
+  coordsZ: '-640',
+  circleRadius: 12,
+  circleFilled: false,
 
   // Lab & 620-Q NCRE
   activeLabTool: '',
@@ -743,7 +750,8 @@ function buildPaletteItems() {
     { label: '皮肤选择器（3D Three.js 预览与上传）', tag: '页面', run: () => navigate('skin') },
     { label: '版本设置（6 标签页实例配置）', tag: '页面', run: () => navigate('version-settings') },
     { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
-    { label: '实验室（11 大离线工具 + NCRE + NBT + P2P 联机 + 实例对比）', tag: '页面', run: () => navigate('lab') },
+    { label: '实验室（12 大离线工具 + NCRE + NBT + P2P 联机 + 坐标蓝图）', tag: '页面', run: () => navigate('lab') },
+    { label: '坐标换算与像素圆环建筑蓝图（1:8 下界换算 + 像素圆规划）', tag: '建筑', run: () => { S.activeLabTool = 'coords'; navigate('lab'); } },
     { label: '帧率体检与硬件智能优化（自动评分 + 一键补齐优化全家桶）', tag: '优化', run: () => openFpsDoctorModal() },
     { label: '游玩热力图与 10 项成就洞察（近 30 周游玩曲线）', tag: '洞察', run: () => openTelemetryModal() },
     { label: '磁盘空间透视镜（Storage Lens · 实例/日志/缓存一键瘦身）', tag: '存储', run: () => openStorageLensModal() },
@@ -2027,13 +2035,13 @@ async function fetchWizardLoaders(mcVer, kind) {
   }
 }
 
-async function launchById(id, quickPlayServer = null) {
-  S.statusText = `正在启动 ${id}...`;
+async function launchById(id, quickPlayServer = null, quickPlayWorld = null) {
+  S.statusText = quickPlayWorld ? `正在直进世界 ${quickPlayWorld}...` : `正在启动 ${id}...`;
   renderTopbar();
-  toast('info', `正在启动 ${id}`, '正在校验账户令牌、依赖库与原生 DLL...');
+  toast('info', quickPlayWorld ? `正在直进存档「${quickPlayWorld}」` : `正在启动 ${id}`, '正在校验账户令牌、依赖库与原生 DLL...');
   if (S.cfg.show_launch_log_on_start) await navigate('logs');
   try {
-    const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer });
+    const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer, quickPlayWorld });
     S.runningPid = pid;
     S.statusText = `正在运行 (PID ${pid})`;
     toast('success', `游戏已启动 (PID ${pid})`, id);
@@ -2374,6 +2382,12 @@ document.addEventListener('click', async (ev) => {
     // ── Launch, Ping & Versions ────────────────────────────────────────────
     case 'launch-selected': launchSelected(); break;
     case 'launch-id': launchById(id); break;
+    case 'launch-world': {
+      const inst = S.selectedInstance();
+      if (!inst) return toast('warn', '请先选择或安装一个游戏实例');
+      launchById(inst.id, null, val || null);
+      break;
+    }
     case 'launch-server':
       if (!S.cfg.server_address?.trim()) toast('warn', '请输入服务器地址');
       else { const inst = S.selectedInstance(); if (inst) launchById(inst.id, S.cfg.server_address.trim()); }
@@ -3151,6 +3165,45 @@ document.addEventListener('click', async (ev) => {
     }
     case 'skin-yaw': {
       document.getElementById('skin3d-iframe')?.contentWindow?.skinPreview?.setYaw?.(Number(val));
+      break;
+    }
+    case 'skin-motion': {
+      S.skinMotion = val || 'idle';
+      document.getElementById('skin3d-iframe')?.contentWindow?.skinPreview?.setMotion?.(S.skinMotion);
+      document.querySelectorAll('[data-act="skin-motion"]').forEach((b) => b.classList.toggle('active', b.dataset.val === S.skinMotion));
+      break;
+    }
+    case 'export-skin-render': {
+      const api = document.getElementById('skin3d-iframe')?.contentWindow?.skinPreview;
+      if (!api?.capturePng) return toast('warn', '3D 渲染舞台尚未就绪');
+      try {
+        const dataUrl = api.capturePng();
+        const sk = S.skins[S.selectedSkinIdx] || S.skins[0];
+        const out = await invoke('save_skin_render_png_cmd', { dataUrl, defaultName: sk?.name || 'skin' });
+        if (out) toast('success', '已导出透明 3D 皮肤立绘 PNG', out);
+      } catch (e) { toast('error', '导出立绘失败', String(e)); }
+      break;
+    }
+    case 'coords-dir': {
+      S.coordsDir = val;
+      const seg = document.querySelector('[data-seg="coords-dir"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      const slot = document.getElementById('lab-coords-slot');
+      if (slot) slot.innerHTML = renderCoordsReadoutHtml(S);
+      break;
+    }
+    case 'circle-filled': {
+      S.circleFilled = val === '1';
+      const seg = document.querySelector('[data-seg="circle-fill"]');
+      if (seg) {
+        seg.querySelectorAll('.seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.val === val));
+        syncSegmentedThumbs(true, seg.parentElement);
+      }
+      const slot = document.getElementById('lab-circle-slot');
+      if (slot) slot.innerHTML = renderCircleBlueprintHtml(S);
       break;
     }
     case 'toggle-skin-slim': {
@@ -4441,14 +4494,14 @@ async function pingAllFavoriteServers() {
 async function runModDownloadTask(payload) {
   const dlId = S.nextDlId++;
   S.downloadTasks.unshift({
-    id: dlId, title: payload.title, subtitle: payload.filename, progress: 0.35,
-    statusLabel: '下载中', detail: '正在连接镜像源...', done: false, failed: false,
+    id: dlId, title: payload.title, subtitle: payload.filename, progress: 0.05,
+    statusLabel: '下载中', detail: '正在连接镜像源...', speedLabel: '', done: false, failed: false,
     retryType: 'mod', retryPayload: payload,
   });
   renderTopbar();
   toast('info', `开始下载 ${payload.title}`, payload.filename);
   try {
-    const resPath = await invoke('install_resource_file', payload);
+    const resPath = await invoke('install_resource_file', { ...payload, dlId });
     const task = S.downloadTasks.find((t) => t.id === dlId);
     if (task) { task.done = true; task.progress = 1; task.statusLabel = '已完成'; task.detail = resPath; }
     toast('success', `已安装 ${payload.title}`, resPath);
@@ -4604,6 +4657,12 @@ document.addEventListener('input', async (ev) => {
       return;
     }
     else if (k === 'gradAngle') { S.gradAngle = v; syncGradPreviewInPlace(); return; }
+    else if (k === 'circleRadius') {
+      S.circleRadius = v;
+      const rv = document.getElementById('lab-circle-r-val'); if (rv) rv.textContent = `${v} 格`;
+      const sl = document.getElementById('lab-circle-slot'); if (sl) sl.innerHTML = renderCircleBlueprintHtml(S);
+      return;
+    }
     else if (k === 'opt_render_distance' && S.vsGameOptions) {
       S.vsGameOptions.render_distance = v;
       const lb = document.getElementById('opt-rd-val'); if (lb) lb.textContent = `${v} 区块`;
@@ -4683,6 +4742,9 @@ document.addEventListener('input', async (ev) => {
         if (slot && S.nbtResult?.root) {
           slot.innerHTML = renderNbtTreeNode(S.nbtResult.root, v, 0) || '<div style="padding:16px;text-align:center;color:var(--t3)">没有匹配该关键词的 NBT 节点</div>';
         }
+      } else if (k === 'coordsX' || k === 'coordsZ') {
+        const slot = document.getElementById('lab-coords-slot');
+        if (slot) slot.innerHTML = renderCoordsReadoutHtml(S);
       } else if (k === 'labSearch') {
         const gs = document.getElementById('lab-grid-slot');
         if (gs) gs.innerHTML = renderLabGridCards(S);
@@ -4910,6 +4972,22 @@ async function setupListeners() {
     if (!payload) return;
     S.batchProgress = payload;
     if (S.modal?.type === 'recipes' || S.modal?.type === 'share-code') updateModalBody();
+  });
+  await listen('dl-progress', ({ payload }) => {
+    if (!payload) return;
+    const t = S.downloadTasks.find((x) => x.id === payload.dl_id && !x.done);
+    if (!t) return;
+    const tot = payload.total_bytes || 0;
+    const got = payload.downloaded_bytes || 0;
+    if (tot > 0) t.progress = Math.max(0.04, Math.min(0.99, got / tot));
+    const mbGot = (got / (1024 * 1024)).toFixed(2);
+    const mbTot = tot > 0 ? ` / ${(tot / (1024 * 1024)).toFixed(2)} MB` : '';
+    const spd = payload.speed_kbps >= 1024
+      ? `${(payload.speed_kbps / 1024).toFixed(2)} MB/s`
+      : `${Math.round(payload.speed_kbps || 0)} KB/s`;
+    t.speedLabel = spd;
+    t.detail = `已下载 ${mbGot} MB${mbTot} · ${spd}`;
+    if (S.page === 'downloads') renderPage(false);
   });
   await listen('launch-perf', ({ payload }) => {
     if (!payload) return;

@@ -1154,7 +1154,10 @@ export function renderDownloadManager(S) {
           <div class="glass-card specular-card col" style="padding:15px 18px;gap:8px">
             <div class="row-between">
               <div class="flex-1 truncate"><div class="truncate" style="font-weight:700;font-size:14px">${esc(t.title)}</div><div class="truncate" style="font-size:11.5px;color:var(--t3)">${esc(t.subtitle)}</div></div>
-              <span class="${t.failed ? 'badge-warn' : t.done ? 'badge-accent' : 'badge-neutral'}">${esc(t.statusLabel)}</span>
+              <div class="row" style="gap:6px">
+                ${t.speedLabel && !t.done ? `<span class="badge-info mono" style="font-size:10.5px">${esc(t.speedLabel)}</span>` : ''}
+                <span class="${t.failed ? 'badge-warn' : t.done ? 'badge-accent' : 'badge-neutral'}">${esc(t.statusLabel)}</span>
+              </div>
             </div>
             <div class="splash-track" style="width:100%"><div class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%;${t.failed ? 'background:var(--danger)' : ''}"></div></div>
             <div class="truncate" style="font-size:11.5px;color:${t.failed ? 'var(--danger)' : 'var(--t3)'}" title="${esc(t.detail)}">${esc(t.detail)}</div>

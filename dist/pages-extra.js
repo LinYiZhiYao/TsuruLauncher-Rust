@@ -87,10 +87,15 @@ export function renderSkin(S) {
             <button class="btn-ghost" style="padding:6px 14px;font-size:12px" data-act="edit-skin-ext">${icon('edit', 13)} 编辑皮肤</button>
             <button class="btn-primary" style="padding:7px 18px;font-size:12.5px" data-act="req-upload-skin" ${S.skinUploading ? 'disabled' : ''}>${S.skinUploading ? '上传中...' : '应用到账号'}</button>
           </div>
-          <div class="row" style="gap:6px">
+          <div class="row" style="gap:6px;flex-wrap:wrap;justify-content:center">
             <button class="btn-ghost btn-sm" data-act="skin-yaw" data-val="15.75">正面</button>
             <button class="btn-ghost btn-sm" data-act="skin-yaw" data-val="195.75">背面</button>
             <button class="btn-ghost btn-sm ${S.cfg.skin_slim ? 'active' : ''}" data-act="toggle-skin-slim">${S.cfg.skin_slim ? 'Slim 纤细' : 'Classic 经典'}</button>
+          </div>
+          <div class="row" style="gap:5px;flex-wrap:wrap;justify-content:center">
+            ${[['idle', '呼吸'], ['walk', '行走'], ['spin', '旋转'], ['freeze', '定格']].map(([mk, ml]) =>
+              `<button class="btn-ghost btn-sm ${(S.skinMotion || 'idle') === mk ? 'active' : ''}" style="min-height:26px;padding:0 9px;font-size:11px" data-act="skin-motion" data-val="${mk}">${ml}</button>`).join('')}
+            <button class="btn-ghost btn-sm" style="min-height:26px;padding:0 9px;font-size:11px" data-act="export-skin-render" title="导出透明背景 3D 皮肤立绘 PNG">${icon('camera', 11)} 导出 3D PNG</button>
           </div>
         </div>
       </div>
@@ -319,7 +324,8 @@ export function renderVsTabBody(S) {
                 </div>
               </div>
               <div class="row" style="gap:6px;flex-wrap:wrap">
-                <button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;font-size:11.5px" data-act="backup-world" data-val="${esc(w.folder_name)}" ${busy ? 'disabled' : ''}>${icon('archive', 12)} ${busy ? '打包中...' : '备份 ZIP'}</button>
+                <button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;font-size:11.5px" data-act="launch-world" data-val="${esc(w.folder_name)}" title="使用 QuickPlay 直接启动并进入此存档 (MC 1.20+)">${icon('play', 11)} 直进世界</button>
+                <button class="btn-ghost btn-sm active" data-act="backup-world" data-val="${esc(w.folder_name)}" ${busy ? 'disabled' : ''}>${icon('archive', 12)} ${busy ? '打包中...' : '备份 ZIP'}</button>
                 <button class="btn-ghost btn-sm" data-act="inspect-world-nbt" data-path="${esc(w.path)}" title="在实验室 NBT 浏览器查看 level.dat">${icon('database', 12)} NBT</button>
                 <button class="btn-ghost btn-sm" data-act="open-path" data-path="${esc(w.path)}" title="打开存档目录">${icon('folder', 12)}</button>
                 <button class="btn-danger btn-sm" data-act="del-content" data-path="${esc(w.path)}">删除</button>

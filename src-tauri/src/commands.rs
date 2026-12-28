@@ -617,6 +617,7 @@ pub async fn import_accounts_dialog(state: State<'_, AppState>) -> Result<(Launc
 pub async fn launch_instance(
     version_id: String,
     quick_play_server: Option<String>,
+    quick_play_world: Option<String>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(u32, String), String> {
@@ -683,6 +684,7 @@ pub async fn launch_instance(
             cfg.window_title.clone()
         },
         quick_play_server,
+        quick_play_world,
         extra_jvm_args: if prof.custom_jvm_args { prof.jvm_args.clone() } else { cfg.extra_jvm_args.clone() },
         extra_game_args: if !prof.extra_game_args.trim().is_empty() {
             prof.extra_game_args.clone()
@@ -938,6 +940,14 @@ pub async fn translate_text(text: String) -> Result<String, String> {
     parity_services::translate_to_zh(&text).await
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DlProgressPayload {
+    pub dl_id: u32,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_kbps: f64,
+}
+
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn install_resource_file(
@@ -948,6 +958,8 @@ pub async fn install_resource_file(
     to_instance: bool,
     required_dep_ids: Vec<String>,
     download_deps: bool,
+    dl_id: Option<u32>,
+    app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let (cfg, prefer_mcim, custom_api) = {
@@ -961,11 +973,31 @@ pub async fn install_resource_file(
         "shader" => ProjectKind::Shader,
         _ => ProjectKind::Mod,
     };
+    let emit_prog = |downloaded_bytes: u64, total_bytes: u64, speed_kbps: f64| {
+        if let Some(id) = dl_id {
+            let _ = app.emit(
+                "dl-progress",
+                DlProgressPayload {
+                    dl_id: id,
+                    downloaded_bytes,
+                    total_bytes,
+                    speed_kbps,
+                },
+            );
+        }
+    };
     // If installing a Modpack into the launcher, download `.mrpack` and import as a complete instance!
     if pk == ProjectKind::Modpack && to_instance {
         let tmp_dir = config::tsuru_local_cache_dir().join("mrpacks");
-        let mrpack_path =
-            modrinth::install_specific_file(&file_url, &filename, ProjectKind::Modpack, &tmp_dir, prefer_mcim).await?;
+        let mrpack_path = modrinth::install_specific_file_streamed(
+            &file_url,
+            &filename,
+            ProjectKind::Modpack,
+            &tmp_dir,
+            prefer_mcim,
+            emit_prog,
+        )
+        .await?;
         let mc_dir = PathBuf::from(&cfg.game_path);
         let javas = java::detect_java_runtimes(&mc_dir);
         let java_opt = if !cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file() {
@@ -988,7 +1020,15 @@ pub async fn install_resource_file(
     } else {
         dirs::download_dir().unwrap_or_else(|| config::tsuru_appdata_dir().join("downloads"))
     };
-    let path = modrinth::install_specific_file(&file_url, &filename, pk, &target_dir, prefer_mcim).await?;
+    let path = modrinth::install_specific_file_streamed(
+        &file_url,
+        &filename,
+        pk,
+        &target_dir,
+        prefer_mcim,
+        emit_prog,
+    )
+    .await?;
     let mut deps_ok = 0usize;
     if to_instance && download_deps && !required_dep_ids.is_empty() {
         let (inst_mc_ver, inst_loader) = minecraft::scan_local_instances(&PathBuf::from(&cfg.game_path))
@@ -2554,4 +2594,27 @@ pub async fn list_starter_recipes_cmd(
 #[tauri::command]
 pub async fn fetch_skin_by_username_cmd(username: String) -> Result<(String, bool), String> {
     skin::fetch_skin_by_username(&username).await
+}
+
+#[tauri::command]
+pub async fn save_skin_render_png_cmd(
+    data_url: String,
+    default_name: String,
+) -> Result<Option<String>, String> {
+    let b64 = data_url
+        .split_once("base64,")
+        .map(|(_, r)| r)
+        .ok_or_else(|| "无效的 3D 渲染 PNG 数据".to_string())?;
+    let bytes = B64.decode(b64).map_err(|e| format!("PNG 解码失败: {}", e))?;
+    let safe_def = format!("{}_3d_render.png", default_name.replace(['\\', '/', ':', '*', '?', '"', '<', '>', '|'], "_"));
+    let out_opt = tokio::task::spawn_blocking(move || {
+        win_dialog::save_file("导出 3D 透明皮肤立绘 PNG", "PNG 图片 (*.png)|*.png", &safe_def)
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(out_path) = out_opt else {
+        return Ok(None);
+    };
+    std::fs::write(&out_path, &bytes).map_err(|e| format!("保存 PNG 失败: {}", e))?;
+    Ok(Some(out_path.to_string_lossy().to_string()))
 }

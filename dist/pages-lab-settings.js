@@ -16,6 +16,7 @@ const LAB_TOOLS = [
   { id: 'nbt',      name: 'NBT 结构浏览器',   desc: '纯 Rust 离线解析 level.dat / servers.dat / .nbt，支持树形展开、搜索过滤与 JSON 导出', cat: '世界', ic: 'database' },
   { id: 'p2p',      name: 'P2P 联机房间',     desc: '内嵌 EasyTier 免管理员局域网隧道，公益节点并发测速优选、一键邀请码与自动局域网广播', cat: '联机', ic: 'radio' },
   { id: 'diff',     name: '实例 Mod 对比器',  desc: '左右并排对比任意两个本地实例的 Mod 差异与版本差异，一键同步复制缺失模组', cat: '工具', ic: 'gitBranch' },
+  { id: 'coords',   name: '坐标换算与像素圆环蓝图', desc: '主世界↔下界 1:8 换算、Chunk 区块与 .mca 区域文件计算 + 实时像素圆环建筑网格与方块计数', cat: '世界', ic: 'compass' },
 ];
 
 export function renderLabGridCards(S) {
@@ -305,6 +306,8 @@ export function renderLabToolDetail(S) {
     body = renderP2pRoom(S);
   } else if (tool === 'diff') {
     body = renderInstanceDiffTool(S);
+  } else if (tool === 'coords') {
+    body = renderCoordsAndCircleTool(S);
   }
 
   return `<div class="page-pad">
@@ -576,6 +579,146 @@ function renderInstanceDiffTool(S) {
         </div>`).join('')}
       </div>` : ''}
     ` : ''}
+  </div>`;
+}
+
+export function renderCoordsReadoutHtml(S) {
+  const x = parseInt(S.coordsX, 10) || 0;
+  const z = parseInt(S.coordsZ, 10) || 0;
+  const toNether = (S.coordsDir || 'ow2n') === 'ow2n';
+  const tx = toNether ? Math.floor(x / 8) : x * 8;
+  const tz = toNether ? Math.floor(z / 8) : z * 8;
+  const cx = Math.floor(x / 16);
+  const cz = Math.floor(z / 16);
+  const lx = ((x % 16) + 16) % 16;
+  const lz = ((z % 16) + 16) % 16;
+  const rx = Math.floor(cx / 32);
+  const rz = Math.floor(cz / 32);
+  const tpCmd = `/tp @s ${tx} ~ ${tz}`;
+  return `<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(175px,1fr));gap:9px">
+    <div class="inset-card col" style="padding:11px 13px;gap:3px">
+      <span style="font-size:11px;color:var(--t3)">${toNether ? '对应下界传送门坐标 (÷8)' : '对应主世界传送门坐标 (×8)'}</span>
+      <b class="mono" style="font-size:17px;color:var(--accent)">X ${tx}, Z ${tz}</b>
+    </div>
+    <div class="inset-card col" style="padding:11px 13px;gap:3px">
+      <span style="font-size:11px;color:var(--t3)">所在区块 Chunk / 区块内相对坐标</span>
+      <b class="mono" style="font-size:15px">(${cx}, ${cz}) · [${lx}, ${lz}]</b>
+    </div>
+    <div class="inset-card col" style="padding:11px 13px;gap:3px">
+      <span style="font-size:11px;color:var(--t3)">存档区域文件 (region/)</span>
+      <b class="mono" style="font-size:15px">r.${rx}.${rz}.mca</b>
+    </div>
+  </div>
+  <div class="row" style="gap:8px;flex-wrap:wrap">
+    <button class="btn-ghost btn-sm" data-act="copy-text" data-text="${esc(tpCmd)}" data-label="已复制传送指令">${icon('copy', 12)} 复制 ${esc(tpCmd)}</button>
+    <button class="btn-ghost btn-sm" data-act="copy-text" data-text="r.${rx}.${rz}.mca" data-label="已复制区域文件名">${icon('copy', 12)} 复制 r.${rx}.${rz}.mca</button>
+  </div>`;
+}
+
+export function renderCircleBlueprintHtml(S) {
+  const r = Math.max(3, Math.min(36, Number(S.circleRadius) || 12));
+  const filled = !!S.circleFilled;
+  const dim = r * 2 + 1;
+  const cells = [];
+  const rowCounts = [];
+  let totalBlocks = 0;
+
+  for (let dy = -r; dy <= r; dy++) {
+    let rowC = 0;
+    for (let dx = -r; dx <= r; dx++) {
+      const dist = Math.hypot(dx, dy);
+      const onEdge = dist <= r + 0.35 && (filled || dist >= r - 0.65);
+      if (onEdge) {
+        totalBlocks++;
+        rowC++;
+        const isCenter = dx === 0 && dy === 0;
+        const isAxis = dx === 0 || dy === 0;
+        cells.push(`<rect x="${dx + r}" y="${dy + r}" width="0.9" height="0.9" rx="0.16" fill="${isCenter ? 'var(--warning)' : isAxis ? 'var(--accent)' : 'color-mix(in srgb,var(--accent) 78%,var(--t1))'}" />`);
+      }
+    }
+    rowCounts.push(rowC);
+  }
+  const stacks = Math.floor(totalBlocks / 64);
+  const rem = totalBlocks % 64;
+  // Compute quarter-arc edge pattern for hollow circles (helpful while placing blocks!)
+  const halfRows = [];
+  if (!filled) {
+    for (let dy = -r; dy <= 0; dy++) {
+      let c = 0;
+      for (let dx = -r; dx <= r; dx++) {
+        const d = Math.hypot(dx, dy);
+        if (d <= r + 0.35 && d >= r - 0.65) c++;
+      }
+      if (dy === -r) halfRows.push(c);
+    }
+  }
+
+  return `<div class="row" style="gap:16px;flex-wrap:wrap;align-items:flex-start">
+    <div class="inset-card" style="padding:12px;width:290px;height:290px;display:flex;align-items:center;justify-content:center;flex-shrink:0">
+      <svg viewBox="-0.5 -0.5 ${dim + 1} ${dim + 1}" width="262" height="262" style="display:block">
+        <line x1="${r + 0.45}" y1="0" x2="${r + 0.45}" y2="${dim}" stroke="var(--glass-border)" stroke-width="0.18" />
+        <line x1="0" y1="${r + 0.45}" x2="${dim}" y2="${r + 0.45}" stroke="var(--glass-border)" stroke-width="0.18" />
+        ${cells.join('')}
+        <circle cx="${r + 0.45}" cy="${r + 0.45}" r="0.32" fill="var(--warning)" />
+      </svg>
+    </div>
+    <div class="flex-1 col" style="gap:10px;min-width:210px">
+      <div class="inset-card col" style="padding:12px 14px;gap:5px">
+        <span style="font-size:11.5px;color:var(--t3)">建筑材料统计（直径 ${dim} × ${dim}）</span>
+        <div style="font-size:21px;font-weight:800;color:var(--accent)">${totalBlocks} 个方块</div>
+        <div class="mono" style="font-size:12px;color:var(--t2)">${stacks > 0 ? `${stacks} 组 (×64) + ${rem} 个` : `${rem} 个方块`}</div>
+      </div>
+      <div class="inset-card col" style="padding:12px 14px;gap:4px;font-size:12px;color:var(--t2);line-height:1.6">
+        <b>建造技巧</b>
+        <div>• 中心橙点为圆心 <code>(0, 0)</code>，高亮十字轴线方便对齐四象限对称施工。</div>
+        <div>• 顶部直线边长：<b>${halfRows[0] || dim} 格</b>，对称复制 4 边即可快速搭完塔楼或穹顶底座。</div>
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderCoordsAndCircleTool(S) {
+  const dir = S.coordsDir || 'ow2n';
+  const r = Math.max(3, Math.min(36, Number(S.circleRadius) || 12));
+  return `<div class="col" style="gap:14px">
+    <div class="glass-card col" style="padding:20px;gap:13px">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div>
+          <div style="font-size:18px;font-weight:700">主世界 ↔ 下界 1:8 坐标与区块换算</div>
+          <div style="font-size:12px;color:var(--t3);margin-top:2px">精准计算下界交通传送门坐标、Chunk 区块与 .mca 存档区域文件</div>
+        </div>
+        <div class="seg-control" data-seg="coords-dir">
+          <div class="seg-thumb"></div>
+          <button class="seg-btn ${dir === 'ow2n' ? 'active' : ''}" data-act="coords-dir" data-val="ow2n">主世界 → 下界</button>
+          <button class="seg-btn ${dir === 'n2ow' ? 'active' : ''}" data-act="coords-dir" data-val="n2ow">下界 → 主世界</button>
+        </div>
+      </div>
+      <div class="row" style="gap:10px;flex-wrap:wrap">
+        <div class="flex-1" style="min-width:140px"><div style="font-size:11.5px;color:var(--t3);margin-bottom:4px">坐标 X</div><input class="glass-input mono" type="number" style="width:100%" value="${esc(S.coordsX ?? '0')}" data-bind="coordsX" /></div>
+        <div class="flex-1" style="min-width:140px"><div style="font-size:11.5px;color:var(--t3);margin-bottom:4px">坐标 Z</div><input class="glass-input mono" type="number" style="width:100%" value="${esc(S.coordsZ ?? '0')}" data-bind="coordsZ" /></div>
+      </div>
+      <div id="lab-coords-slot" class="col" style="gap:10px">${renderCoordsReadoutHtml(S)}</div>
+    </div>
+
+    <div class="glass-card col" style="padding:20px;gap:13px">
+      <div class="row-between" style="flex-wrap:wrap;gap:8px">
+        <div>
+          <div style="font-size:18px;font-weight:700">像素圆环建筑蓝图生成器</div>
+          <div style="font-size:12px;color:var(--t3);margin-top:2px">拖动半径实时生成对称像素圆环网格与方块组数统计</div>
+        </div>
+        <div class="seg-control" data-seg="circle-fill">
+          <div class="seg-thumb"></div>
+          <button class="seg-btn ${!S.circleFilled ? 'active' : ''}" data-act="circle-filled" data-val="0">空心圆环</button>
+          <button class="seg-btn ${S.circleFilled ? 'active' : ''}" data-act="circle-filled" data-val="1">实心圆盘</button>
+        </div>
+      </div>
+      <div class="row" style="gap:12px">
+        <span style="font-size:12.5px;font-weight:600;white-space:nowrap">半径 R</span>
+        <input type="range" class="glass-slider flex-1" min="3" max="36" step="1" value="${r}" style="--pct:${sliderPct(r, 3, 36)}" data-slider="circleRadius" />
+        <b class="mono" id="lab-circle-r-val" style="min-width:64px;text-align:right">${r} 格</b>
+      </div>
+      <div id="lab-circle-slot">${renderCircleBlueprintHtml(S)}</div>
+    </div>
   </div>`;
 }
 

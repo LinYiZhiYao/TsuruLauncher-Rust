@@ -357,6 +357,7 @@ pub struct LaunchRequest {
     pub window_height: u32,
     pub window_title: String,
     pub quick_play_server: Option<String>,
+    pub quick_play_world: Option<String>,
     pub extra_jvm_args: String,
     pub extra_game_args: String,
     pub env_vars: String,
@@ -721,6 +722,12 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
                 game_args.push(trimmed.to_string());
             }
         }
+    } else if let Some(ref world_name) = req.quick_play_world {
+        let trimmed = world_name.trim();
+        if !trimmed.is_empty() && !is_legacy_quickplay_mc(resolved_mc_ver) {
+            game_args.push("--quickPlaySingleplayer".into());
+            game_args.push(trimmed.to_string());
+        }
     }
     for tok in split_shell_args(&req.extra_game_args) {
         game_args.push(tok);
@@ -1015,4 +1022,26 @@ fn expand_vars(
         .replace("${classpath}", classpath)
         .replace("${library_directory}", &libraries_dir.to_string_lossy())
         .replace("${classpath_separator}", ";")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quickplay_version_detection_handles_legacy_modern_and_year_schemes() {
+        assert!(is_legacy_quickplay_mc("1.8.9"));
+        assert!(is_legacy_quickplay_mc("1.12.2"));
+        assert!(is_legacy_quickplay_mc("1.19.4"));
+        assert!(!is_legacy_quickplay_mc("1.20"));
+        assert!(!is_legacy_quickplay_mc("1.20.4"));
+        assert!(!is_legacy_quickplay_mc("1.21.4"));
+        assert!(!is_legacy_quickplay_mc("26.4.1"));
+    }
+
+    #[test]
+    fn split_host_port_extracts_defaults_and_custom_ports() {
+        assert_eq!(split_host_port("mc.hypixel.net"), ("mc.hypixel.net".into(), "25565".into()));
+        assert_eq!(split_host_port("play.example.com:25566"), ("play.example.com".into(), "25566".into()));
+    }
 }
