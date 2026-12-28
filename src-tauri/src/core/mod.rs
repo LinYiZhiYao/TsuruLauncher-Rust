@@ -8,6 +8,7 @@ pub mod crash;
 pub mod dpapi;
 pub mod fps_doctor;
 pub mod game_options;
+pub mod importer;
 pub mod java;
 pub mod loader;
 pub mod minecraft;

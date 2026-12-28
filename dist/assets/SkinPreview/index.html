@@ -344,7 +344,21 @@ function buildCharacterFromGLTF(slim) {
   //   原来这两行写在 add 之前 —— 包围盒为空，fitCamera 直接 return，
   //   相机一直是给手搓模型调的 74，所以 glTF 模型永远出框。
   model.add(g);
-  joints = null;   // 原版模型自带骨骼层级，不做程序化摆动
+  joints = null;   // 原版模型使用骨骼节点驱动
+  gltfLimbs = null;
+  const pickBone = (name) => {
+    const n = g.getObjectByName(name);
+    return n ? { node: n, rest: n.quaternion.clone() } : null;
+  };
+  const armR = pickBone('Right_Arm');
+  const armL = pickBone('Left_Arm');
+  const legR = pickBone('Right_Leg');
+  const legL = pickBone('Left_Leg');
+  const head = pickBone('Head');
+  const cape = pickBone('Cape');
+  if (armR && armL && legR && legL) {
+    gltfLimbs = { armR, armL, legR, legL, head, cape };
+  }
   // 材质：0=皮肤，1=披风（没披风就隐藏那一块，不能拿皮肤贴图糊上去）
   g.traverse(o => {
     if (!o.isMesh) return;
@@ -409,6 +423,23 @@ function buildCharacterFromGLTF(slim) {
 }
 
 let joints = null;
+let gltfLimbs = null;
+const _xAxis = new THREE.Vector3(1, 0, 0);
+const _qTmp = new THREE.Quaternion();
+
+function setBoneSwingX(bone, rad) {
+  if (!bone) return;
+  _qTmp.setFromAxisAngle(_xAxis, rad);
+  bone.node.quaternion.copy(bone.rest).multiply(_qTmp);
+}
+
+function restoreGltfRestPose() {
+  if (!gltfLimbs) return;
+  for (const k of Object.keys(gltfLimbs)) {
+    const b = gltfLimbs[k];
+    if (b) b.node.quaternion.copy(b.rest);
+  }
+}
 
 function buildCharacter(slim) {
   // 有原版 glTF 就用原版模型（几何/UV 与 Axolotl 完全一致），否则退回手搓方块。
@@ -670,14 +701,28 @@ let motionMode = 'idle';
 function tick() {
   requestAnimationFrame(tick);
   const dt = clock.getDelta();
-  if (motionMode !== 'freeze' && mixer) {
-    mixer.update(motionMode === 'walk' ? dt * 2.2 : dt);
+  if (motionMode !== 'freeze' && motionMode !== 'walk' && mixer) {
+    mixer.update(dt);
   }
   const t = clock.getElapsedTime();
 
   if (motionMode === 'spin' && !dragging) {
     yaw = (yaw + dt * 48) % 360;
     model.rotation.y = THREE.MathUtils.degToRad(yaw);
+  }
+
+  if (gltfLimbs && (motionMode === 'walk' || motionMode === 'freeze')) {
+    if (motionMode === 'walk') {
+      const wSwing = Math.sin(t * 7.2);
+      setBoneSwingX(gltfLimbs.armR, wSwing * THREE.MathUtils.degToRad(34));
+      setBoneSwingX(gltfLimbs.armL, -wSwing * THREE.MathUtils.degToRad(34));
+      setBoneSwingX(gltfLimbs.legR, -wSwing * THREE.MathUtils.degToRad(32));
+      setBoneSwingX(gltfLimbs.legL, wSwing * THREE.MathUtils.degToRad(32));
+      setBoneSwingX(gltfLimbs.head, Math.sin(t * 3.6) * THREE.MathUtils.degToRad(3));
+      setBoneSwingX(gltfLimbs.cape, THREE.MathUtils.degToRad(14 + Math.sin(t * 7.2) * 5));
+    } else {
+      restoreGltfRestPose();
+    }
   }
 
   if (joints) {
@@ -789,7 +834,11 @@ window.skinPreview = {
     model.rotation.y = THREE.MathUtils.degToRad(yaw);
   },
   setMotion(mode) {
-    motionMode = ['idle', 'walk', 'spin', 'freeze'].includes(mode) ? mode : 'idle';
+    const next = ['idle', 'walk', 'spin', 'freeze'].includes(mode) ? mode : 'idle';
+    if (motionMode !== next && (next === 'idle' || next === 'spin')) {
+      restoreGltfRestPose();
+    }
+    motionMode = next;
   },
   /** 渲染完成回调（C# 用它知道可以截图了） */
   onReady(fn) { onModelReady = fn; },

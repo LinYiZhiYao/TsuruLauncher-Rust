@@ -1022,7 +1022,7 @@ export function renderDefaultRightDrawer(S) {
           <button class="btn-ghost" style="padding:6px 7px;border-radius:10px;color:${(S.cfg.favorite_servers || []).some((s) => s.address.toLowerCase() === (S.cfg.server_address || '').trim().toLowerCase()) ? 'var(--warning)' : 'var(--t3)'}" data-act="toggle-fav-server" title="收藏 / 取消收藏当前服务器">${icon('star', 13, '', (S.cfg.favorite_servers || []).some((s) => s.address.toLowerCase() === (S.cfg.server_address || '').trim().toLowerCase()) ? 'currentColor' : 'none')}</button>
         </div>
         <div class="row-between" style="gap:8px">
-          ${st?.favicon_data_url ? `<img src="${st.favicon_data_url}" alt="icon" style="width:28px;height:28px;border-radius:7px;image-rendering:pixelated;flex-shrink:0;border:1px solid var(--glass-border)" />` : ''}
+          ${st?.favicon_data_url ? `<img src="${esc(st.favicon_data_url)}" alt="icon" style="width:28px;height:28px;border-radius:7px;image-rendering:pixelated;flex-shrink:0;border:1px solid var(--glass-border)" />` : ''}
           <div class="flex-1 truncate">
             <div style="font-size:12.5px;font-weight:700">${esc(srvTop)}</div>
             <div class="truncate" style="font-size:10.5px;color:var(--t3)">${esc(st?.online && st.motd ? trunc(st.motd, 22) : srvSub)}</div>

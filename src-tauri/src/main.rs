@@ -46,6 +46,8 @@ fn parse_cli() -> CliBootstrap {
             "--open-storage" => cli.open_storage = true,
             "--open-recipes" => cli.open_recipes = true,
             "--open-share" => cli.open_share = true,
+            "--open-importer" => cli.open_importer = true,
+            "--open-shortcuts" => cli.open_shortcuts = true,
             "--privacy" => cli.privacy = true,
             "--vs-tab" if i + 1 < args.len() => {
                 cli.vs_tab = Some(args[i + 1].clone());
@@ -282,6 +284,9 @@ fn main() {
             commands::list_starter_recipes_cmd,
             commands::fetch_skin_by_username_cmd,
             commands::save_skin_render_png_cmd,
+            commands::pre_launch_flight_check_cmd,
+            commands::discover_external_profiles_cmd,
+            commands::import_external_profile_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tsuru-launcher");

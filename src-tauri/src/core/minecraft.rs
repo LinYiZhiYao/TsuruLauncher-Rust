@@ -636,7 +636,7 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     args.extend(extra_auth_args);
     args.push(format!("-Djava.library.path={}", natives_dir.display()));
     args.push("-Dminecraft.launcher.brand=TsuruLauncherRS".into());
-    args.push("-Dminecraft.launcher.version=1.2.0".into());
+    args.push("-Dminecraft.launcher.version=2.0.0".into());
 
     for tok in split_shell_args(&req.extra_jvm_args) {
         args.push(tok);
@@ -1018,7 +1018,7 @@ fn expand_vars(
         .replace("${user_properties}", "{}")
         .replace("${natives_directory}", &natives_dir.to_string_lossy())
         .replace("${launcher_name}", "TsuruLauncherRS")
-        .replace("${launcher_version}", "1.2.0")
+        .replace("${launcher_version}", "2.0.0")
         .replace("${classpath}", classpath)
         .replace("${library_directory}", &libraries_dir.to_string_lossy())
         .replace("${classpath_separator}", ";")

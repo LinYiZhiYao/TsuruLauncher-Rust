@@ -187,20 +187,10 @@ pub fn run_fps_doctor(
         });
     }
 
-    // 2. Java & Generational ZGC Check
+    // 2. Java & Generational ZGC Check (always check missing required Java FIRST!)
+    let has_required_java = javas.iter().any(|j| j.major >= inst.required_java);
     let has_java21 = javas.iter().any(|j| j.major >= 21);
-    if inst.required_java >= 21 && !cfg.use_generational_zgc && has_java21 {
-        score -= 10;
-        checks.push(FpsDoctorCheck {
-            id: "zgc".into(),
-            title: "未开启 Java 21+ 分代 ZGC 低延迟回收".into(),
-            status: "warn".into(),
-            detail: "本机已有 Java 21+ 且实例适用，开启分代 ZGC 可把 GC 掉帧尖刺从 ~40ms 压到 <1ms。".into(),
-            points_lost: 10,
-            fix_action: Some("fps-fix-zgc".into()),
-            fix_label: Some("一键开启分代 ZGC".into()),
-        });
-    } else if javas.iter().all(|j| j.major < inst.required_java) {
+    if !has_required_java {
         score -= 20;
         checks.push(FpsDoctorCheck {
             id: "java".into(),
@@ -210,6 +200,17 @@ pub fn run_fps_doctor(
             points_lost: 20,
             fix_action: None,
             fix_label: None,
+        });
+    } else if inst.required_java >= 21 && !cfg.use_generational_zgc && has_java21 {
+        score -= 10;
+        checks.push(FpsDoctorCheck {
+            id: "zgc".into(),
+            title: "未开启 Java 21+ 分代 ZGC 低延迟回收".into(),
+            status: "warn".into(),
+            detail: "本机已有 Java 21+ 且实例适用，开启分代 ZGC 可把 GC 掉帧尖刺从 ~40ms 压到 <1ms。".into(),
+            points_lost: 10,
+            fix_action: Some("fps-fix-zgc".into()),
+            fix_label: Some("一键开启分代 ZGC".into()),
         });
     } else {
         checks.push(FpsDoctorCheck {

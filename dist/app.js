@@ -89,7 +89,7 @@ const S = {
 
   accountDropdownOpen: false,
   notifOpen: false,
-  notifications: ['Tsuru Launcher v1.2.0 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
+  notifications: ['Tsuru Launcher v2.0.0 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
   unreadNotifs: true,
   paletteOpen: false,
   paletteQuery: '',
@@ -254,6 +254,15 @@ const S = {
   shareImportPreview: null,
   shareTargetInst: '',
   shareApplying: false,
+  extProfiles: [],
+  extScanning: false,
+  extImporting: false,
+  impTargetInst: '',
+  impMods: true,
+  impWorlds: true,
+  impPacks: true,
+  impConfigs: true,
+  flightPending: null,
   quizBank: null,
   quizProgress: null,
   quizMode: 'home',
@@ -337,6 +346,8 @@ let resSeq = 0;
 let detailSeq = 0;
 let crashSeq = 0;
 let seedSeq = 0;
+let p2pPrevSeq = 0;
+let sharePrevSeq = 0;
 
 // 0ms In-Memory LRU Cache (5 min TTL) for Resource Search & Detail Pages!
 const RES_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -464,7 +475,7 @@ function renderTopbar() {
     <div class="brand-group" data-tauri-drag-region>
       <span style="color:var(--accent);display:flex">${icon('logo', 19)}</span>
       <span class="brand-name">Tsuru Launcher</span>
-      <span class="badge-accent">v1.2.0</span>
+      <span class="badge-accent">v2.0.0</span>
       <div class="history-pill">
         <button class="chrome-btn ${canBack ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-back" title="后退 (Alt+←)">${icon('arrowLeft', 13)}</button>
         <button class="chrome-btn ${canFwd ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-fwd" title="前进 (Alt+→)">${icon('arrowRight', 13)}</button>
@@ -660,6 +671,7 @@ function syncSkin3dIframe() {
       const api = frame.contentWindow?.skinPreview;
       if (api) {
         api.setSkin(sk.texture_data_url, !!S.cfg.skin_slim);
+        api.setMotion?.(S.skinMotion || 'idle');
         return true;
       }
     } catch (_) {}
@@ -751,19 +763,21 @@ function buildPaletteItems() {
     { label: '版本设置（6 标签页实例配置）', tag: '页面', run: () => navigate('version-settings') },
     { label: '实时启动日志控制台', tag: '页面', run: () => navigate('logs') },
     { label: '实验室（12 大离线工具 + NCRE + NBT + P2P 联机 + 坐标蓝图）', tag: '页面', run: () => navigate('lab') },
-    { label: '坐标换算与像素圆环建筑蓝图（1:8 下界换算 + 像素圆规划）', tag: '建筑', run: () => { S.activeLabTool = 'coords'; navigate('lab'); } },
+    { label: '坐标换算与像素圆环建筑蓝图（1:8 下界换算 + 像素圆规划）', tag: '建筑', run: () => { S.activeLabTool = 'coords'; navigate('lab', true, true); } },
     { label: '帧率体检与硬件智能优化（自动评分 + 一键补齐优化全家桶）', tag: '优化', run: () => openFpsDoctorModal() },
     { label: '游玩热力图与 10 项成就洞察（近 30 周游玩曲线）', tag: '洞察', run: () => openTelemetryModal() },
     { label: '磁盘空间透视镜（Storage Lens · 实例/日志/缓存一键瘦身）', tag: '存储', run: () => openStorageLensModal() },
     { label: '一键配方中心（高帧电竞 / 电影光影 / 生电红石 / QoL 精选包）', tag: '配方', run: () => openRecipesModal() },
     { label: '实例 Mod 分享码（TSURU-MODS 导出 / 同步好友整合包）', tag: '联机', run: () => openShareModal() },
+    { label: '跨启动器迁移导入（Prism / MultiMC / Modrinth App / 目录）', tag: '迁移', run: () => openImporterModal() },
+    { label: '快捷键与手势速查表 (?)', tag: '帮助', run: () => openModal({ type: 'shortcuts', width: '540px' }) },
     { label: '按正版玩家名获取 3D 皮肤', tag: '皮肤', run: () => openModal({ type: 'skin-fetch', width: '440px', username: '', busy: false, err: '' }) },
     { label: '实例 Mod 对比与同步器（左右对比 + 一键复制缺失 Mod）', tag: '工具', run: () => openDiffTool() },
     { label: 'P2P 联机房间（EasyTier 免管理员直连 + 公益中继测速）', tag: '联机', run: () => openP2pTool() },
     { label: '多服监控台（收藏服务器与导入 servers.dat）', tag: '联机', run: () => openServersModal() },
-    { label: '游戏设置可视化调优（options.txt / Sodium / 超限夜视）', tag: '优化', run: () => { S.vsTab = 'options'; navigate('version-settings'); loadVersionSettingsData(true); } },
-    { label: 'Mod 二分排查助手（快速定位崩溃 Mod）', tag: '排障', run: () => { S.vsTab = 'mods'; S.vsContentSub = 'mods'; navigate('version-settings'); loadVersionSettingsData(true); } },
-    { label: 'NBT 结构浏览器（查看 level.dat / servers.dat）', tag: '世界', run: () => { S.activeLabTool = 'nbt'; navigate('lab'); } },
+    { label: '游戏设置可视化调优（options.txt / Sodium / 超限夜视）', tag: '优化', run: () => { S.vsTab = 'options'; navigate('version-settings', true, true); loadVersionSettingsData(true); } },
+    { label: 'Mod 二分排查助手（快速定位崩溃 Mod）', tag: '排障', run: () => { S.vsTab = 'mods'; S.vsContentSub = 'mods'; navigate('version-settings', true, true); loadVersionSettingsData(true); } },
+    { label: 'NBT 结构浏览器（查看 level.dat / servers.dat）', tag: '世界', run: () => { S.activeLabTool = 'nbt'; navigate('lab', true, true); } },
     { label: '设置中心（外观 / Java / 下载 / 账号）', tag: '页面', run: () => navigate('settings') },
     { label: '启动当前选中实例', tag: '操作', run: () => launchSelected() },
     { label: '切换浅色外观', tag: '外观', run: () => setThemeMode('light') },
@@ -1145,14 +1159,14 @@ function renderModalBody(m) {
           const pingCls = !st ? '' : (!st.online ? 'bad' : (st.latency_ms <= 80 ? 'good' : 'mid'));
           const pingTxt = !st ? '未探测' : (st.online ? `${st.latency_ms} ms` : '离线');
           return `<div class="server-fav-row">
-            <div class="server-icon-box">${st?.favicon_data_url ? `<img src="${st.favicon_data_url}" alt="" />` : icon('server', 18)}</div>
+            <div class="server-icon-box">${st?.favicon_data_url ? `<img src="${esc(st.favicon_data_url)}" alt="" />` : icon('server', 18)}</div>
             <div class="flex-1 truncate">
               <div class="row" style="gap:6px">
                 <b class="truncate" style="font-size:13.5px">${esc(fs.name)}</b>
                 ${st ? `<span class="ping-pill ${pingCls}">${esc(pingTxt)}</span>` : ''}
                 ${st?.online ? `<span class="badge-neutral">${st.players_online}/${st.players_max}</span>` : ''}
               </div>
-              <div class="truncate" style="font-size:11px;color:var(--t3);margin-top:2px">${esc(fs.address)}${st?.online && st.motd ? ` · ${st.motd}` : (st?.error ? ` · ${st.error}` : '')}</div>
+              <div class="truncate" style="font-size:11px;color:var(--t3);margin-top:2px">${esc(fs.address)}${st?.online && st.motd ? ` · ${esc(st.motd)}` : (st?.error ? ` · ${esc(st.error)}` : '')}</div>
             </div>
             <button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;font-size:11.5px" data-act="srv-launch-one" data-val="${esc(fs.address)}">${icon('play', 11)} 直连</button>
             <button class="chrome-btn" style="width:26px;height:26px;color:var(--danger)" data-act="srv-rm-fav" data-idx="${idx}" title="移除">${icon('trash', 12)}</button>
@@ -1625,6 +1639,114 @@ function renderModalBody(m) {
       </div>
     </div>`;
   }
+
+  if (m.type === 'flight-check') {
+    const rep = m.report || { issues: [] };
+    return `<div class="col" style="gap:13px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon" style="color:var(--danger)">${icon('shield', 18)}</div>
+          <div>
+            <b style="font-size:16.5px">启动前健康预检拦截</b>
+            <div style="font-size:11.5px;color:var(--t3)">在拉起游戏前检测到阻断性异常，一键修复可避免启动后直接崩溃</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div class="col" style="gap:7px">
+        ${(rep.issues || []).map((iss) => `<div class="inset-card row-between" style="padding:11px 13px;gap:10px;border-color:${iss.severity === 'critical' ? 'color-mix(in srgb,var(--danger) 42%,transparent)' : 'var(--glass-border)'}">
+          <div class="flex-1" style="min-width:0">
+            <div class="row" style="gap:6px"><span class="${iss.severity === 'critical' ? 'badge-danger' : 'badge-warn'}" style="font-size:10px">${iss.severity === 'critical' ? '阻断' : '提醒'}</span><b style="font-size:13px">${esc(iss.title)}</b></div>
+            <div style="font-size:11.5px;color:var(--t3);margin-top:3px;line-height:1.45">${esc(iss.detail)}</div>
+          </div>
+          ${iss.fix_action ? `<button class="btn-primary btn-sm" style="min-height:30px;padding:0 12px;border-radius:999px;flex-shrink:0" data-act="${esc(iss.fix_action)}" data-val="${esc(iss.fix_payload || '')}">${esc(iss.fix_label || '修复')}</button>` : ''}
+        </div>`).join('')}
+      </div>
+      <div class="row" style="justify-content:flex-end;gap:8px;margin-top:2px">
+        <button class="btn-ghost" data-act="close-modal">取消启动</button>
+        <button class="btn-danger" data-act="flight-force-launch">忽略风险，强制启动</button>
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'importer') {
+    const valid = (S.instances || []).filter((i) => !i.is_broken);
+    const targetId = S.impTargetInst || S.selectedInstance()?.id || valid[0]?.id || '';
+    const profs = S.extProfiles || [];
+    const chk = (k, lbl) => `<button class="btn-ghost btn-sm ${S[k] ? 'active' : ''}" data-act="imp-toggle-opt" data-key="${k}">${S[k] ? '✓ ' : ''}${lbl}</button>`;
+    return `<div class="col" style="gap:13px;max-height:80vh;overflow-y:auto;padding-right:2px">
+      <div class="row-between">
+        <div class="row" style="gap:10px">
+          <div class="news-icon">${icon('upload', 17)}</div>
+          <div>
+            <b style="font-size:16.5px">跨启动器一键迁移导入</b>
+            <div style="font-size:11.5px;color:var(--t3)">自动扫描 Prism Launcher / MultiMC / Modrinth App，或手动选择 PCL2 / HMCL 实例目录安全迁入</div>
+          </div>
+        </div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+
+      <div class="inset-card col" style="padding:12px 14px;gap:9px">
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+          <span style="font-size:12px;font-weight:700">导入目标实例：</span>
+          <div class="flex-1" style="min-width:190px">
+            ${valid.length ? renderGlassDropdown({ id: 'imp-target-dd', bindKey: 'impTargetInst', value: targetId, variant: 'pill', width: '100%', options: valid.map((i) => ({ val: i.id, label: `${i.id} (${i.loader} ${i.mc_version})` })) }) : '<span style="font-size:12px;color:var(--t3)">请先在实例库创建一个目标实例</span>'}
+          </div>
+          <button class="btn-ghost btn-sm active" data-act="imp-pick-custom-dir" ${!targetId || S.extImporting ? 'disabled' : ''}>${icon('folder', 12)} 选择任意实例文件夹导入</button>
+        </div>
+        <div class="row" style="gap:6px;flex-wrap:wrap">
+          <span style="font-size:11.5px;color:var(--t3)">迁移内容：</span>
+          ${chk('impMods', '模组 (mods)')}
+          ${chk('impWorlds', '存档 (防覆盖重命名)')}
+          ${chk('impPacks', '资源包 & 光影')}
+          ${chk('impConfigs', '配置 & options.txt')}
+        </div>
+      </div>
+
+      <div class="col" style="gap:7px">
+        <div class="row-between">
+          <span style="font-size:12.5px;font-weight:700">自动发现的第三方启动器实例 (${profs.length})</span>
+          <button class="btn-ghost btn-sm" data-act="imp-rescan" ${S.extScanning ? 'disabled' : ''}>${icon('refresh', 12)} ${S.extScanning ? '扫描中...' : '重新扫描'}</button>
+        </div>
+        ${profs.length ? profs.map((p) => `<div class="inset-card row-between" style="padding:10px 13px;gap:10px">
+          <div class="flex-1" style="min-width:0">
+            <div class="row" style="gap:6px;flex-wrap:wrap"><span class="badge-accent" style="font-size:10px">${esc(p.source)}</span><b class="truncate" style="font-size:13px">${esc(p.name)}</b><span class="badge-neutral" style="font-size:10px">${esc(p.loader)} · ${esc(p.mc_version)}</span></div>
+            <div style="font-size:11px;color:var(--t3);margin-top:2px">${p.mod_count} 模组 · ${p.world_count} 存档 · ${p.size_mb.toFixed(1)} MB</div>
+          </div>
+          <button class="btn-primary btn-sm" style="min-height:30px;padding:0 13px;border-radius:999px;flex-shrink:0" data-act="imp-run-profile" data-path="${esc(p.game_dir)}" ${!targetId || S.extImporting ? 'disabled' : ''}>${S.extImporting ? '导入中...' : '一键导入'}</button>
+        </div>`).join('') : `<div class="inset-card col" style="padding:24px;align-items:center;text-align:center;gap:6px;color:var(--t3)">
+          <div style="font-size:13px;font-weight:700;color:var(--t1)">未在默认路径检测到 Prism / MultiMC / Modrinth App 实例</div>
+          <div style="font-size:11.5px">如果你使用的是 PCL2、HMCL 或自定义安装目录，点上方「选择任意实例文件夹导入」选中其 <code>.minecraft</code> 或版本文件夹即可无损迁移！</div>
+        </div>`}
+      </div>
+    </div>`;
+  }
+
+  if (m.type === 'shortcuts') {
+    const rows = [
+      ['Ctrl + K', '打开 Apple Spotlight 全局快捷命令面板（搜页面/实例/工具）'],
+      ['Ctrl + B', '展开 / 收起右侧上下文信息栏'],
+      ['Ctrl + 1 ~ 6', '极速切换 首页 / 资源 / 实例库 / 皮肤 / 实验室 / 设置'],
+      ['Alt + ← / →', '历史页面后退 / 前进'],
+      ['F12', '直达设置中心'],
+      ['? 或 Ctrl + /', '打开 / 关闭本快捷键速查表'],
+      ['← / → (图库灯箱)', '全屏灯箱模式下切换上一张 / 下一张高清图'],
+      ['Esc', '依次关闭下拉菜单 / 弹窗 / 通知面板 / 账号抽屉'],
+      ['窗口拖放文件', '拖入 .mrpack 整合包、.jar 模组或 64×64 皮肤 PNG 自动识别安装'],
+    ];
+    return `<div class="col" style="gap:12px">
+      <div class="row-between">
+        <div class="row" style="gap:9px"><div class="news-icon">${icon('terminal', 16)}</div><b style="font-size:16.5px">键盘快捷键与拖放手势</b></div>
+        <button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button>
+      </div>
+      <div class="col" style="gap:6px">
+        ${rows.map(([k, d]) => `<div class="inset-card row-between" style="padding:8px 12px;gap:12px">
+          <span style="font-size:12.5px;color:var(--t2)">${d}</span>
+          <span class="badge-neutral mono" style="flex-shrink:0;font-size:11px;font-weight:700">${k}</span>
+        </div>`).join('')}
+      </div>
+    </div>`;
+  }
   return '';
 }
 
@@ -1634,9 +1756,15 @@ function toggleRightDrawer() {
   syncRightDrawerFrame(true);
 }
 
-async function navigate(page, record = true) {
+async function navigate(page, record = true, forceRender = false) {
   closeGlassDd(true);
-  if (S.page === page) return;
+  if (S.page === page) {
+    if (forceRender) {
+      renderPage(false);
+      renderRightDrawer(false);
+    }
+    return;
+  }
   const oldNav = PAGE_META[S.page]?.nav ?? 0;
   const newNav = PAGE_META[page]?.nav ?? 0;
   S.navDir = newNav >= oldNav ? 1 : -1;
@@ -1868,6 +1996,9 @@ async function openResourceDetail(pid, author = '') {
   const seq = ++detailSeq;
   S.detailTab = 'description';
   S.detailTranslated = null;
+  S.detailVerFilter = '';
+  S.detailLoaderFilter = '';
+  S.detailShowAllVers = false;
   S.detailAuthor = author || '';
   const dKey = `${pid}|${S.cfg.prefer_mcim_mirror ? 1 : 0}`;
   const cached = lruGet(resDetailCache, dKey);
@@ -1940,7 +2071,7 @@ async function loadVersionSettingsData(updateSlotOnly = false) {
       }
       if (!S.vsActiveCfgPath && S.vsConfigFiles.length) {
         S.vsActiveCfgPath = S.vsConfigFiles[0].path;
-        S.vsActiveCfgText = await invoke('read_config_file_cmd', { path: S.vsActiveCfgPath }).catch(() => '');
+        S.vsActiveCfgText = await invoke('read_config_file_cmd', { instanceId: inst.id, path: S.vsActiveCfgPath }).catch(() => '');
       }
     } else {
       S.vsGenericContent = scan.generic || [];
@@ -2035,7 +2166,19 @@ async function fetchWizardLoaders(mcVer, kind) {
   }
 }
 
-async function launchById(id, quickPlayServer = null, quickPlayWorld = null) {
+async function launchById(id, quickPlayServer = null, quickPlayWorld = null, skipFlightCheck = false) {
+  if (!skipFlightCheck) {
+    try {
+      const check = await invoke('pre_launch_flight_check_cmd', { instanceId: id });
+      if (check && !check.can_launch_clean) {
+        S.flightPending = { id, quickPlayServer, quickPlayWorld };
+        openModal({ type: 'flight-check', width: '560px', report: check });
+        return;
+      }
+      const warn = check?.issues?.find((x) => x.severity === 'warn');
+      if (warn) toast('warn', warn.title, warn.detail);
+    } catch (_) {}
+  }
   S.statusText = quickPlayWorld ? `正在直进世界 ${quickPlayWorld}...` : `正在启动 ${id}...`;
   renderTopbar();
   toast('info', quickPlayWorld ? `正在直进存档「${quickPlayWorld}」` : `正在启动 ${id}`, '正在校验账户令牌、依赖库与原生 DLL...');
@@ -2572,6 +2715,8 @@ document.addEventListener('click', async (ev) => {
         S.diffRightId = val;
       } else if (key === 'shareTargetInst') {
         S.shareTargetInst = val;
+      } else if (key === 'impTargetInst') {
+        S.impTargetInst = val;
       }
       break;
     }
@@ -3498,10 +3643,11 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'open-cfg-file': {
+      const inst = S.selectedInstance();
       const p = btn.dataset.path;
       S.vsActiveCfgPath = p;
       try {
-        S.vsActiveCfgText = await invoke('read_config_file_cmd', { path: p });
+        S.vsActiveCfgText = await invoke('read_config_file_cmd', { instanceId: inst ? inst.id : '', path: p });
       } catch (e) {
         S.vsActiveCfgText = '';
         toast('error', '读取配置文件失败', String(e));
@@ -3521,9 +3667,10 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'save-cfg-file': {
+      const inst = S.selectedInstance();
       if (!S.vsActiveCfgPath) break;
       try {
-        const msg = await invoke('save_config_file_cmd', { path: S.vsActiveCfgPath, content: S.vsActiveCfgText || '' });
+        const msg = await invoke('save_config_file_cmd', { instanceId: inst ? inst.id : '', path: S.vsActiveCfgPath, content: S.vsActiveCfgText || '' });
         toast('success', '配置文件已保存', msg);
       } catch (e) { toast('error', '保存配置失败', String(e)); }
       break;
@@ -3641,7 +3788,7 @@ document.addEventListener('click', async (ev) => {
       const datPath = `${btn.dataset.path}\\level.dat`;
       S.activeLabTool = 'nbt';
       S.nbtFilter = '';
-      await navigate('lab');
+      await navigate('lab', true, true);
       try {
         S.nbtResult = await invoke('inspect_nbt_file_cmd', { path: datPath });
         renderPage(false);
@@ -3788,6 +3935,61 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'open-share-modal': openShareModal(); break;
+    case 'open-importer-modal': openImporterModal(); break;
+    case 'imp-toggle-opt': {
+      const k = btn.dataset.key;
+      if (k in S) { S[k] = !S[k]; if (S.modal?.type === 'importer') updateModalBody(); }
+      break;
+    }
+    case 'imp-rescan':
+      S.extScanning = true; if (S.modal?.type === 'importer') updateModalBody();
+      S.extProfiles = await invoke('discover_external_profiles_cmd').catch(() => []);
+      S.extScanning = false; if (S.modal?.type === 'importer') updateModalBody();
+      break;
+    case 'imp-pick-custom-dir': {
+      const p = await invoke('pick_folder_dialog', { description: '选择外部启动器游戏目录（包含 mods / saves 文件夹）' });
+      if (p) await runExternalImport(p);
+      break;
+    }
+    case 'imp-run-profile': await runExternalImport(btn.dataset.path); break;
+    case 'flight-open-login':
+      closeModal();
+      openModal({ type: 'login', kind: 'microsoft', in1: '', in2: '', in3: '', busy: false, err: '', yggStatus: '' });
+      break;
+    case 'flight-install-java': {
+      const major = Number(val) || 21;
+      closeModal();
+      toast('info', `正在下载 Adoptium Temurin JRE ${major}...`);
+      try {
+        const p = await invoke('install_adoptium_java_cmd', { major });
+        toast('success', `JRE ${major} 安装成功`, p);
+        await refreshLocal();
+      } catch (e) { toast('error', `JRE ${major} 安装失败`, String(e)); }
+      break;
+    }
+    case 'flight-disable-mod': {
+      if (val) {
+        await invoke('toggle_content_file', { path: val });
+        toast('success', '已禁用冲突模组', '正在重新预检...');
+        const pend = S.flightPending;
+        if (pend) {
+          const check = await invoke('pre_launch_flight_check_cmd', { instanceId: pend.id }).catch(() => null);
+          if (check?.can_launch_clean) {
+            closeModal();
+            launchById(pend.id, pend.quickPlayServer, pend.quickPlayWorld, true);
+          } else if (check) {
+            openModal({ type: 'flight-check', width: '560px', report: check });
+          }
+        }
+      }
+      break;
+    }
+    case 'flight-force-launch': {
+      const pend = S.flightPending;
+      closeModal();
+      if (pend) launchById(pend.id, pend.quickPlayServer, pend.quickPlayWorld, true);
+      break;
+    }
     case 'set-share-tab':
       S.shareTab = val;
       if (S.modal?.type === 'share-code') updateModalBody();
@@ -3798,7 +4000,8 @@ document.addEventListener('click', async (ev) => {
       S.shareExportBusy = true;
       if (S.modal?.type === 'share-code') updateModalBody();
       try {
-        S.shareExportResult = await invoke('export_instance_share_code_cmd', { instanceId: inst.id });
+        const exp = await invoke('export_instance_share_code_cmd', { instanceId: inst.id });
+        S.shareExportResult = { ...exp, instance_id: inst.id };
         toast('success', '分享码已生成', `共打包 ${S.shareExportResult.resolved_count} 个 Modrinth 模组`);
       } catch (e) {
         toast('error', '生成分享码失败', String(e));
@@ -3839,10 +4042,12 @@ document.addEventListener('click', async (ev) => {
         S.modal.busy = true; S.modal.err = ''; updateModalBody();
         try {
           const [cname, isSlim] = await invoke('fetch_skin_by_username_cmd', { username: S.modal.username || '' });
-          S.cfg.skin_slim = !!isSlim;
           closeModal();
           toast('success', `已导入正版玩家「${cname}」的皮肤`, isSlim ? 'Slim 纤细模型' : 'Classic 经典模型');
           await refreshLocal();
+          S.cfg.skin_slim = !!isSlim;
+          S.cfg.active_skin_name = cname;
+          await saveCfg();
           const idx = S.skins.findIndex((s) => s.name.toLowerCase() === cname.toLowerCase());
           if (idx >= 0) { S.selectedSkinIdx = idx; S.skinTab = 'saved'; }
           if (S.page === 'skin') renderPage(false);
@@ -4054,7 +4259,7 @@ document.addEventListener('click', async (ev) => {
     case 'open-crash-lab':
       S.crashInput = S.modal?.tail || ''; closeModal(); S.activeLabTool = 'crash';
       S.crashReport = await invoke('analyze_crash_cmd', { raw: S.crashInput });
-      await navigate('lab'); break;
+      await navigate('lab', true, true); break;
 
     // ── Lab & NCRE 620-Q (Real Enter/Back Transitions + In-Place Star!) ────
     case 'toggle-lab-fav': {
@@ -4399,7 +4604,7 @@ function stopP2pPeerPoller() {
 async function openP2pTool() {
   S.activeLabTool = 'p2p';
   S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: true }).catch(() => null);
-  await navigate('lab');
+  await navigate('lab', true, true);
   if (S.p2pStatus?.running) startP2pPeerPoller();
 }
 async function openDiffTool() {
@@ -4410,7 +4615,7 @@ async function openDiffTool() {
   if (S.diffLeftId && S.diffRightId && S.diffLeftId !== S.diffRightId) {
     S.diffReport = await invoke('diff_instances_cmd', { leftId: S.diffLeftId, rightId: S.diffRightId }).catch(() => null);
   }
-  await navigate('lab');
+  await navigate('lab', true, true);
 }
 async function openTelemetryModal() {
   openModal({ type: 'telemetry', width: '690px' });
@@ -4449,8 +4654,44 @@ async function openRecipesModal() {
   } catch (e) { toast('error', '读取配方失败', String(e)); }
 }
 function openShareModal() {
-  S.shareTargetInst = S.selectedInstance()?.id || '';
+  const curId = S.selectedInstance()?.id || '';
+  if (S.shareExportResult && S.shareExportResult.instance_id && S.shareExportResult.instance_id !== curId) {
+    S.shareExportResult = null;
+  }
+  S.shareTargetInst = curId;
   openModal({ type: 'share-code', width: '640px' });
+}
+async function openImporterModal() {
+  S.impTargetInst = S.selectedInstance()?.id || '';
+  S.extScanning = true;
+  openModal({ type: 'importer', width: '680px' });
+  S.extProfiles = await invoke('discover_external_profiles_cmd').catch(() => []);
+  S.extScanning = false;
+  if (S.modal?.type === 'importer') updateModalBody();
+}
+async function runExternalImport(srcDir) {
+  const valid = (S.instances || []).filter((i) => !i.is_broken);
+  const dstId = S.impTargetInst || S.selectedInstance()?.id || valid[0]?.id || '';
+  if (!dstId || !srcDir || S.extImporting) return;
+  S.extImporting = true;
+  if (S.modal?.type === 'importer') updateModalBody();
+  try {
+    const sum = await invoke('import_external_profile_cmd', {
+      srcGameDir: srcDir,
+      dstInstanceId: dstId,
+      includeMods: !!S.impMods,
+      includeWorlds: !!S.impWorlds,
+      includePacks: !!S.impPacks,
+      includeConfigs: !!S.impConfigs,
+    });
+    toast('success', `已安全导入至 ${dstId}`, `模组 ${sum.mods_copied} · 存档 ${sum.worlds_copied} · 资源/光影 ${sum.packs_copied} · 配置 ${sum.configs_copied}`);
+    await refreshLocal();
+  } catch (e) {
+    toast('error', '迁移导入失败', String(e));
+  } finally {
+    S.extImporting = false;
+    if (S.modal?.type === 'importer') updateModalBody();
+  }
 }
 
 async function resolvePickerDeps(modal) {
@@ -4759,6 +5000,7 @@ document.addEventListener('input', async (ev) => {
         if (slot) {
           const pos = el.selectionStart;
           slot.innerHTML = renderVsTabBody(S);
+          requestAnimationFrame(() => syncSegmentedThumbs(false, slot));
           const ref = document.querySelector('[data-bind="vsModSearch"]');
           if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
         }
@@ -4767,31 +5009,35 @@ document.addEventListener('input', async (ev) => {
         if (slot) {
           const pos = el.selectionStart;
           slot.innerHTML = renderVsTabBody(S);
+          requestAnimationFrame(() => syncSegmentedThumbs(false, slot));
           const ref = document.querySelector('[data-bind="vsCfgSearch"]');
           if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
         }
       } else if (k === 'p2pInviteInput') {
-        const trimmed = (v || '').trim();
-        if (!trimmed) {
-          S.p2pInvitePreview = null;
-        } else {
-          S.p2pInvitePreview = await invoke('p2p_preview_invite_cmd', { inviteCode: trimmed }).catch(() => null);
-        }
+        const seq = ++p2pPrevSeq;
         const pos = el.selectionStart;
+        const trimmed = (v || '').trim();
+        const prev = !trimmed
+          ? null
+          : await invoke('p2p_preview_invite_cmd', { inviteCode: trimmed }).catch(() => null);
+        if (seq !== p2pPrevSeq) return;
+        S.p2pInvitePreview = prev;
         const slot = document.getElementById('lab-root-slot');
         if (slot && S.page === 'lab' && S.activeLabTool === 'p2p') {
           slot.innerHTML = renderLabToolDetail(S);
+          requestAnimationFrame(() => syncSegmentedThumbs(false, slot));
           const ref = document.querySelector('[data-bind="p2pInviteInput"]');
           if (ref) { ref.focus(); try { ref.setSelectionRange(pos, pos); } catch (_) {} }
         }
       } else if (k === 'shareImportInput') {
-        const trimmed = (v || '').trim();
-        if (!trimmed) {
-          S.shareImportPreview = null;
-        } else {
-          S.shareImportPreview = await invoke('preview_instance_share_code_cmd', { code: trimmed }).catch(() => null);
-        }
+        const seq = ++sharePrevSeq;
         const pos = el.selectionStart;
+        const trimmed = (v || '').trim();
+        const prev = !trimmed
+          ? null
+          : await invoke('preview_instance_share_code_cmd', { code: trimmed }).catch(() => null);
+        if (seq !== sharePrevSeq) return;
+        S.shareImportPreview = prev;
         if (S.modal?.type === 'share-code') {
           updateModalBody();
           const ref = document.querySelector('[data-bind="shareImportInput"]');
@@ -4886,6 +5132,7 @@ document.addEventListener('keydown', (ev) => {
   if (ev.ctrlKey && !ev.altKey) {
     const k = ev.key.toLowerCase();
     if (k === 'k') { ev.preventDefault(); S.paletteOpen ? closePalette() : openPalette(); return; }
+    if (k === '/' && !inEditable) { ev.preventDefault(); S.modal?.type === 'shortcuts' ? closeModal() : openModal({ type: 'shortcuts', width: '540px' }); return; }
     if (k === 'b' && !inEditable && !S.modal) { ev.preventDefault(); toggleRightDrawer(); return; }
     const numMap = { '1': 'home', '2': 'resources', '3': 'download', '4': 'skin', '5': 'lab', '6': 'settings' };
     if (numMap[k] && !inEditable && !S.modal) { ev.preventDefault(); navigate(numMap[k]); return; }
@@ -4895,6 +5142,11 @@ document.addEventListener('keydown', (ev) => {
   if (S.modal?.type === 'gallery-lightbox' && S.modal.items?.length > 1) {
     if (ev.key === 'ArrowLeft') { ev.preventDefault(); S.modal.idx = (S.modal.idx - 1 + S.modal.items.length) % S.modal.items.length; updateModalBody(); return; }
     if (ev.key === 'ArrowRight') { ev.preventDefault(); S.modal.idx = (S.modal.idx + 1) % S.modal.items.length; updateModalBody(); return; }
+  }
+  if (ev.key === '?' && !inEditable && !S.paletteOpen) {
+    ev.preventDefault();
+    S.modal?.type === 'shortcuts' ? closeModal() : openModal({ type: 'shortcuts', width: '540px' });
+    return;
   }
   if (ev.key === 'F12' && !S.modal) { ev.preventDefault(); navigate('settings'); return; }
   if (ev.key === 'Escape') {
@@ -4966,7 +5218,18 @@ async function setupListeners() {
   await listen('p2p-dl-progress', ({ payload }) => {
     if (!payload) return;
     S.p2pDlProgress = payload;
-    if (S.page === 'lab' && S.activeLabTool === 'p2p') renderPage(false);
+    if (S.page === 'lab' && S.activeLabTool === 'p2p') {
+      const stEl = document.getElementById('p2p-dl-stage');
+      const pcEl = document.getElementById('p2p-dl-pct');
+      const flEl = document.getElementById('p2p-dl-fill');
+      if (stEl && pcEl && flEl) {
+        stEl.textContent = payload.stage || '正在下载 EasyTier...';
+        pcEl.textContent = `${payload.percent || 0}%`;
+        flEl.style.width = `${payload.percent || 0}%`;
+      } else {
+        renderPage(false);
+      }
+    }
   });
   await listen('batch-progress', ({ payload }) => {
     if (!payload) return;
@@ -4991,14 +5254,17 @@ async function setupListeners() {
   });
   await listen('launch-perf', ({ payload }) => {
     if (!payload) return;
-    S.livePerf = payload;
-    renderTopbar();
+    if (S.runningPid && payload.pid === S.runningPid) {
+      S.livePerf = payload;
+      renderTopbar();
+    }
   });
   await listen('launch-exit', ({ payload }) => {
     S.runningPid = null;
     S.livePerf = null;
-    S.cfg.total_play_seconds = (S.cfg.total_play_seconds || 0) + (payload.elapsed_secs || 0);
-    if (payload.exit_code !== 0) {
+    if (payload.was_killed) {
+      S.statusText = '已强制终止游戏进程';
+    } else if (payload.exit_code !== 0) {
       S.statusText = `异常退出 (Code ${payload.exit_code})`;
       openModal({ type: 'crash', code: payload.exit_code, tail: payload.tail || '' });
       toast('error', `游戏异常退出 (Code ${payload.exit_code})`, '点击可一键进入实验室离线诊断');
@@ -5112,6 +5378,8 @@ async function boot() {
   if (cli.open_storage) openStorageLensModal();
   if (cli.open_recipes) openRecipesModal();
   if (cli.open_share) openShareModal();
+  if (cli.open_importer) openImporterModal();
+  if (cli.open_shortcuts) openModal({ type: 'shortcuts', width: '540px' });
   await waitNet;
   if (S.page === 'version-settings') await loadVersionSettingsData();
   if (S.page === 'lab' && S.activeLabTool === 'nbt' && !S.nbtResult && S.worlds?.length) {

@@ -8,9 +8,9 @@ use std::fs;
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, UdpSocket};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Emitter, WebviewWindow};
 
 const DEFAULT_RELAY: &str = "tcp://public.easytier.top:11010";
@@ -87,6 +87,7 @@ pub struct P2pRuntime {
     pub relay_url: String,
     pub lan_stop: Option<Arc<AtomicBool>>,
     pub logs: Arc<Mutex<VecDeque<String>>>,
+    pub cached_version: String,
 }
 
 impl Default for P2pRuntime {
@@ -100,6 +101,7 @@ impl Default for P2pRuntime {
             relay_url: DEFAULT_RELAY.into(),
             lan_stop: None,
             logs: Arc::new(Mutex::new(VecDeque::with_capacity(80))),
+            cached_version: String::new(),
         }
     }
 }
@@ -260,20 +262,40 @@ pub async fn download_easytier_core(window: &WebviewWindow) -> Result<String, St
                 let total = r.content_length().unwrap_or(0);
                 let mut data = Vec::with_capacity(total.min(32 * 1024 * 1024) as usize);
                 let mut ok = true;
-                while let Ok(Some(chunk)) = r.chunk().await {
-                    data.extend_from_slice(&chunk);
-                    if total > 0 {
-                        let p = (20.0 + (data.len() as f64 / total as f64) * 65.0).min(85.0) as u8;
-                        emit("正在下载 EasyTier 联机核心...", p);
-                    }
-                    if data.len() > 64 * 1024 * 1024 {
-                        ok = false;
-                        break;
+                let mut last_pct: u8 = 20;
+                let mut last_emit = Instant::now();
+                loop {
+                    match r.chunk().await {
+                        Ok(Some(chunk)) => {
+                            data.extend_from_slice(&chunk);
+                            if total > 0 {
+                                let p = (20.0 + (data.len() as f64 / total as f64) * 65.0).min(85.0) as u8;
+                                if p != last_pct && last_emit.elapsed() >= Duration::from_millis(100) {
+                                    last_pct = p;
+                                    last_emit = Instant::now();
+                                    emit("正在下载 EasyTier 联机核心...", p);
+                                }
+                            }
+                            if data.len() > 64 * 1024 * 1024 {
+                                ok = false;
+                                last_err = "下载体积超出安全上限 (64 MB)".into();
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            ok = false;
+                            last_err = format!("流式下载中断: {}", e);
+                            break;
+                        }
                     }
                 }
-                if ok && data.len() > 500_000 {
+                let size_ok = total == 0 || data.len() as u64 == total;
+                if ok && size_ok && data.len() > 500_000 {
                     zip_bytes = Some(data);
                     break;
+                } else if ok && !size_ok {
+                    last_err = format!("文件不完整 ({} / {} bytes)", data.len(), total);
                 }
             }
             Ok(r) => last_err = format!("HTTP {}", r.status().as_u16()),
@@ -336,10 +358,71 @@ fn detect_local_lan_ip() -> String {
     "127.0.0.1".into()
 }
 
+#[cfg(windows)]
+fn bind_udp_reuseaddr(port: u16) -> Option<UdpSocket> {
+    use std::os::windows::io::FromRawSocket;
+    // Ensure Winsock2 is initialized by std::net first
+    let _wsa_guard = UdpSocket::bind("0.0.0.0:0").ok()?;
+
+    const AF_INET: i32 = 2;
+    const SOCK_DGRAM: i32 = 2;
+    const IPPROTO_UDP: i32 = 17;
+    const SOL_SOCKET: i32 = 0xFFFF;
+    const SO_REUSEADDR: i32 = 0x0004;
+    const INVALID_SOCKET: usize = !0usize;
+
+    #[repr(C)]
+    struct SockAddrIn {
+        sin_family: u16,
+        sin_port: u16,
+        sin_addr: u32,
+        sin_zero: [u8; 8],
+    }
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn socket(af: i32, ty: i32, protocol: i32) -> usize;
+        fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
+        fn bind(s: usize, name: *const SockAddrIn, namelen: i32) -> i32;
+        fn closesocket(s: usize) -> i32;
+    }
+
+    unsafe {
+        let s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if s == INVALID_SOCKET {
+            return None;
+        }
+        let one: i32 = 1;
+        let _ = setsockopt(
+            s,
+            SOL_SOCKET,
+            SO_REUSEADDR,
+            &one as *const i32 as *const u8,
+            std::mem::size_of::<i32>() as i32,
+        );
+        let addr = SockAddrIn {
+            sin_family: AF_INET as u16,
+            sin_port: port.to_be(),
+            sin_addr: 0,
+            sin_zero: [0; 8],
+        };
+        if bind(s, &addr, std::mem::size_of::<SockAddrIn>() as i32) != 0 {
+            closesocket(s);
+            return None;
+        }
+        Some(UdpSocket::from_raw_socket(s as u64))
+    }
+}
+
 /// Listens briefly on Minecraft's LAN multicast `224.0.2.60:4445` to auto-discover an open LAN world's port.
 pub fn scan_minecraft_lan_worlds(timeout_ms: u64) -> Vec<DetectedLanWorld> {
     let mut found: Vec<DetectedLanWorld> = Vec::new();
-    let Ok(sock) = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MC_LAN_PORT)) else {
+    #[cfg(windows)]
+    let sock_opt = bind_udp_reuseaddr(MC_LAN_PORT)
+        .or_else(|| UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MC_LAN_PORT)).ok());
+    #[cfg(not(windows))]
+    let sock_opt = UdpSocket::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MC_LAN_PORT)).ok();
+    let Some(sock) = sock_opt else {
         return found;
     };
     let _ = sock.join_multicast_v4(&MC_LAN_MULTICAST, &Ipv4Addr::UNSPECIFIED);
@@ -381,13 +464,61 @@ fn pick_free_local_port(preferred: u16) -> u16 {
     25566
 }
 
+static RNG_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn fill_csprng(buf: &mut [u8]) -> bool {
+    #[cfg(windows)]
+    {
+        #[link(name = "bcrypt")]
+        extern "system" {
+            fn BCryptGenRandom(
+                h_algorithm: *mut std::ffi::c_void,
+                pb_buffer: *mut u8,
+                cb_buffer: u32,
+                dw_flags: u32,
+            ) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        let status = unsafe {
+            BCryptGenRandom(
+                std::ptr::null_mut(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+            )
+        };
+        if status == 0 {
+            return true;
+        }
+    }
+    let _ = buf;
+    false
+}
+
 fn random_token(len: usize) -> String {
     const ALPHA: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
-    let mut seed = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as u64)
-        .unwrap_or(0x5eed1234)
-        ^ (std::process::id() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    let mut bytes = vec![0u8; len.max(1)];
+    if fill_csprng(&mut bytes) {
+        return bytes
+            .into_iter()
+            .take(len)
+            .map(|b| ALPHA[(b as usize) % ALPHA.len()] as char)
+            .collect();
+    }
+    // Fallback mixing OS hash-randomizer + atomic counter + time + PID (never zero-locked)
+    use std::collections::hash_map::RandomState;
+    use std::hash::{BuildHasher, Hasher};
+    let seq = RNG_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut h = RandomState::new().build_hasher();
+    h.write_u64(seq);
+    h.write_u32(std::process::id());
+    h.write_u128(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0x5eed_1234),
+    );
+    let mut seed = h.finish() | 1;
     let mut out = String::with_capacity(len);
     for _ in 0..len {
         seed ^= seed << 13;
@@ -396,6 +527,29 @@ fn random_token(len: usize) -> String {
         out.push(ALPHA[(seed as usize) % ALPHA.len()] as char);
     }
     out
+}
+
+fn is_valid_token_field(s: &str) -> bool {
+    let t = s.trim();
+    !t.is_empty()
+        && t.len() <= 48
+        && !t.starts_with('-')
+        && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn is_valid_relay_url(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t.len() > 200 || t.starts_with('-') {
+        return false;
+    }
+    if t.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    let low = t.to_ascii_lowercase();
+    let ok_scheme = ["tcp://", "udp://", "ws://", "wss://", "wg://"]
+        .iter()
+        .any(|p| low.starts_with(p));
+    ok_scheme && parse_relay_host_port(t).map(|(_, h, p)| !h.is_empty() && p > 0).unwrap_or(false)
 }
 
 fn encode_invite(payload: &InvitePayload) -> Result<String, String> {
@@ -410,11 +564,46 @@ fn decode_invite(code: &str) -> Result<InvitePayload, String> {
         .strip_prefix("TSURU-")
         .or_else(|| clean.strip_prefix("tsuru-"))
         .ok_or_else(|| "邀请码格式无效（应以 TSURU- 开头）".to_string())?;
+    if body.len() > 2048 {
+        return Err("邀请码长度异常，已拒绝解析".into());
+    }
     let raw = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(body)
         .map_err(|_| "邀请码 Base64 解码失败，请确认复制完整".to_string())?;
-    serde_json::from_slice::<InvitePayload>(&raw)
-        .map_err(|_| "邀请码内容已损坏或版本不匹配".to_string())
+    let inv = serde_json::from_slice::<InvitePayload>(&raw)
+        .map_err(|_| "邀请码内容已损坏或版本不匹配".to_string())?;
+    if !is_valid_token_field(&inv.n) || !is_valid_token_field(&inv.s) {
+        return Err("邀请码房间标识或密钥包含非法字符，已拒绝加入".into());
+    }
+    let parsed_ip: Ipv4Addr = inv
+        .ip
+        .trim()
+        .parse()
+        .map_err(|_| "邀请码房主 IP 格式无效".to_string())?;
+    if parsed_ip.is_loopback()
+        || parsed_ip.is_unspecified()
+        || parsed_ip.is_multicast()
+        || parsed_ip.is_broadcast()
+    {
+        return Err("邀请码包含回环或非法保留地址，已拒绝加入".into());
+    }
+    if inv.p == 0 {
+        return Err("邀请码游戏端口无效（不能为 0）".into());
+    }
+    if !is_valid_relay_url(&inv.r) {
+        return Err("邀请码主中继节点协议或格式不安全（仅允许 tcp/udp/ws/wss/wg）".into());
+    }
+    if !inv.b.trim().is_empty() && !is_valid_relay_url(&inv.b) {
+        return Err("邀请码备用中继节点格式不安全".into());
+    }
+    Ok(InvitePayload {
+        n: inv.n.trim().to_string(),
+        s: inv.s.trim().to_string(),
+        ip: parsed_ip.to_string(),
+        p: inv.p,
+        r: inv.r.trim().to_string(),
+        b: inv.b.trim().to_string(),
+    })
 }
 
 fn spawn_easytier_logged(
@@ -517,7 +706,7 @@ pub async fn benchmark_public_relays() -> Vec<RelayNodeProbe> {
 
     // Best-effort live pull from community uptime API (fast 3s cap so offline/blocked never stalls)
     let fast_http = reqwest::Client::builder()
-        .user_agent("TsuruLauncher/1.2.0")
+        .user_agent("TsuruLauncher/2.0.0")
         .connect_timeout(Duration::from_secs(2))
         .timeout(Duration::from_secs(3))
         .build();
@@ -640,13 +829,25 @@ pub fn start_host_room(
     backup_relay_url: &str,
 ) -> Result<String, String> {
     rt.stop();
+    if host_port == 0 {
+        return Err("本地游戏端口无效（请填写 1~65535）".into());
+    }
     let relay = if relay_url.trim().is_empty() {
         DEFAULT_RELAY.to_string()
     } else {
         relay_url.trim().to_string()
     };
+    if !is_valid_relay_url(&relay) {
+        return Err("主中继节点格式无效，应以 tcp:// / wss:// / ws:// / udp:// / wg:// 开头".into());
+    }
     let backup = backup_relay_url.trim().to_string();
+    if !backup.is_empty() && !is_valid_relay_url(&backup) {
+        return Err("备用中继节点格式无效，应以 tcp:// / wss:// / ws:// / udp:// / wg:// 开头".into());
+    }
     let lan_ip = detect_local_lan_ip();
+    if lan_ip == "127.0.0.1" {
+        return Err("未检测到有效局域网网卡 IP，请检查网络连接后再创建房间".into());
+    }
     let net_name = format!("tsuru-{}", random_token(8));
     let net_secret = random_token(10);
 
@@ -775,26 +976,57 @@ pub fn start_guest_room(
     Ok(bind_addr)
 }
 
-/// Queries live EasyTier peers via `easytier-cli.exe -p 127.0.0.1:15888 -o json peer`.
+/// Queries live EasyTier peers via `easytier-cli.exe -p 127.0.0.1:15888 -o json peer`
+/// with a hard 2.5s timeout so a hung RPC process can never stall the launcher or hold locks.
 pub fn query_easytier_peers() -> Vec<P2pPeerInfo> {
     let cli = easytier_cli_path();
     if !cli.is_file() {
         return Vec::new();
     }
     let mut cmd = Command::new(&cli);
-    cmd.args(["-p", &format!("127.0.0.1:{}", RPC_PORT), "-o", "json", "peer"]);
+    cmd.args(["-p", &format!("127.0.0.1:{}", RPC_PORT), "-o", "json", "peer"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(0x08000000);
     }
-    let Ok(out) = cmd.output() else {
+    let Ok(mut child) = cmd.spawn() else {
         return Vec::new();
     };
-    if !out.status.success() {
+    let mut stdout_pipe = child.stdout.take();
+    let reader_handle = std::thread::spawn(move || {
+        use std::io::Read;
+        let mut buf = Vec::new();
+        if let Some(s) = stdout_pipe.take() {
+            let _ = s.take(2 * 1024 * 1024).read_to_end(&mut buf);
+        }
+        buf
+    });
+    let deadline = Instant::now() + Duration::from_millis(2500);
+    let exited_ok = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st.success(),
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Vec::new();
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            Err(_) => {
+                let _ = child.kill();
+                return Vec::new();
+            }
+        }
+    };
+    if !exited_ok {
         return Vec::new();
     }
-    let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&out.stdout) else {
+    let stdout_bytes = reader_handle.join().unwrap_or_default();
+    let Ok(arr) = serde_json::from_slice::<Vec<Value>>(&stdout_bytes) else {
         return Vec::new();
     };
     let mut peers = Vec::new();
@@ -842,19 +1074,15 @@ pub fn query_easytier_peers() -> Vec<P2pPeerInfo> {
     peers
 }
 
-pub fn build_status_dto(rt: &mut P2pRuntime, query_peers: bool) -> P2pStatusDto {
+/// Fast, lock-safe status snapshot (caches `easytier-core --version` and never runs peer CLI under mutex).
+pub fn build_status_snapshot(rt: &mut P2pRuntime) -> P2pStatusDto {
     let running = rt.is_alive();
     let installed = is_easytier_installed();
-    let core_version = if installed {
-        probe_easytier_version()
-    } else {
-        String::new()
-    };
-    let peers = if running && query_peers {
-        query_easytier_peers()
-    } else {
-        Vec::new()
-    };
+    if !installed {
+        rt.cached_version.clear();
+    } else if rt.cached_version.is_empty() {
+        rt.cached_version = probe_easytier_version();
+    }
     let logs = rt
         .logs
         .lock()
@@ -862,7 +1090,7 @@ pub fn build_status_dto(rt: &mut P2pRuntime, query_peers: bool) -> P2pStatusDto 
         .unwrap_or_default();
     P2pStatusDto {
         installed,
-        core_version,
+        core_version: rt.cached_version.clone(),
         running,
         mode: rt.mode.clone(),
         invite_code: rt.invite_code.clone(),
@@ -870,9 +1098,17 @@ pub fn build_status_dto(rt: &mut P2pRuntime, query_peers: bool) -> P2pStatusDto 
         host_port: rt.host_port,
         relay_url: rt.relay_url.clone(),
         lan_broadcasting: rt.lan_stop.is_some(),
-        peers,
+        peers: Vec::new(),
         logs,
     }
+}
+
+pub fn build_status_dto(rt: &mut P2pRuntime, query_peers: bool) -> P2pStatusDto {
+    let mut dto = build_status_snapshot(rt);
+    if dto.running && query_peers {
+        dto.peers = query_easytier_peers();
+    }
+    dto
 }
 
 #[cfg(test)]
@@ -907,5 +1143,63 @@ mod tests {
         let bad = preview_invite_code("INVALID-1234");
         assert!(!bad.valid);
         assert!(bad.error.is_some());
+    }
+
+    #[test]
+    fn random_token_is_non_repeating_and_valid() {
+        let a = random_token(10);
+        let b = random_token(10);
+        assert_eq!(a.len(), 10);
+        assert_eq!(b.len(), 10);
+        assert_ne!(a, b);
+        assert!(is_valid_token_field(&a));
+        assert!(is_valid_token_field(&b));
+    }
+
+    #[test]
+    fn decode_invite_rejects_injection_loopback_and_bad_scheme() {
+        let evil_flag = encode_invite(&InvitePayload {
+            n: "--rpc-portal".into(),
+            s: "secret".into(),
+            ip: "192.168.1.5".into(),
+            p: 25565,
+            r: "tcp://public.easytier.top:11010".into(),
+            b: String::new(),
+        })
+        .unwrap();
+        assert!(decode_invite(&evil_flag).is_err());
+
+        let loopback = encode_invite(&InvitePayload {
+            n: "tsuru-ok".into(),
+            s: "secret".into(),
+            ip: "127.0.0.1".into(),
+            p: 25565,
+            r: "tcp://public.easytier.top:11010".into(),
+            b: String::new(),
+        })
+        .unwrap();
+        assert!(decode_invite(&loopback).is_err());
+
+        let zero_port = encode_invite(&InvitePayload {
+            n: "tsuru-ok".into(),
+            s: "secret".into(),
+            ip: "192.168.1.5".into(),
+            p: 0,
+            r: "tcp://public.easytier.top:11010".into(),
+            b: String::new(),
+        })
+        .unwrap();
+        assert!(decode_invite(&zero_port).is_err());
+
+        let bad_scheme = encode_invite(&InvitePayload {
+            n: "tsuru-ok".into(),
+            s: "secret".into(),
+            ip: "192.168.1.5".into(),
+            p: 25565,
+            r: "http://evil.example/x".into(),
+            b: String::new(),
+        })
+        .unwrap();
+        assert!(decode_invite(&bad_scheme).is_err());
     }
 }

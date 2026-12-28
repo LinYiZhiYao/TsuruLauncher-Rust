@@ -5,6 +5,7 @@ use crate::core::config::{self, InstanceProfile, LauncherConfig};
 use crate::core::crash::{self, CrashDiagnosis, LatestCrashFile};
 use crate::core::fps_doctor::{self, FpsDoctorReport};
 use crate::core::game_options::{self, GameOptionsDto};
+use crate::core::importer::{self, ExternalProfile, ImportSummary};
 use crate::core::java::{self, JavaRuntime};
 use crate::core::loader::{self, LoaderKind, LoaderVersionItem, UpdateCheckResult};
 use crate::core::minecraft::{self, LaunchRequest, LiveProcessBuffer, LocalInstance};
@@ -36,6 +37,7 @@ use crate::core::world_tools::{
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use image::{codecs::png::PngEncoder, ColorType, ImageEncoder};
 use serde::Serialize;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use sysinfo::System;
@@ -65,6 +67,8 @@ pub struct CliBootstrap {
     pub open_storage: bool,
     pub open_recipes: bool,
     pub open_share: bool,
+    pub open_importer: bool,
+    pub open_shortcuts: bool,
     pub privacy: bool,
     pub launch_version: Option<String>,
     pub screenshot_path: Option<String>,
@@ -77,6 +81,7 @@ pub struct AppState {
     pub quiz_progress: Mutex<QuizProgress>,
     pub live_process: Mutex<Option<Arc<Mutex<LiveProcessBuffer>>>>,
     pub live_pid: Mutex<Option<u32>>,
+    pub killed_pids: Mutex<HashSet<u32>>,
     pub launch_logs: Mutex<Vec<String>>,
     pub p2p: Arc<Mutex<P2pRuntime>>,
     pub cli: CliBootstrap,
@@ -106,6 +111,7 @@ impl AppState {
             quiz_progress: Mutex::new(quiz::load_progress()),
             live_process: Mutex::new(None),
             live_pid: Mutex::new(None),
+            killed_pids: Mutex::new(HashSet::new()),
             launch_logs: Mutex::new(vec![
                 "[Tsuru] Rust + Tauri v2 原生引擎初始化完成，等待启动游戏实例...".into(),
             ]),
@@ -198,6 +204,7 @@ pub struct LaunchExitPayload {
     pub exit_code: i32,
     pub elapsed_secs: u64,
     pub tail: String,
+    pub was_killed: bool,
 }
 
 fn encode_rgba_png_data_url(w: u32, h: u32, rgba: &[u8]) -> String {
@@ -256,13 +263,42 @@ fn build_skin_dtos(username: &str) -> Vec<SkinDto> {
 
 fn resolve_game_dir(cfg: &LauncherConfig, instance_id: &str) -> PathBuf {
     let mc_dir = PathBuf::from(&cfg.game_path);
-    if cfg.version_isolation && !instance_id.trim().is_empty() {
+    if cfg.version_isolation && world_tools::is_safe_single_segment(instance_id) {
         let vdir = mc_dir.join("versions").join(instance_id);
         if vdir.is_dir() {
             return vdir;
         }
     }
     mc_dir
+}
+
+fn effective_alloc_ram_mb(cfg: &LauncherConfig, prof: &InstanceProfile) -> u32 {
+    if prof.custom_memory {
+        prof.max_ram_mb
+    } else if cfg.auto_memory {
+        let mut sys = System::new();
+        sys.refresh_memory();
+        let total_ram_mb = sys.total_memory() / (1024 * 1024);
+        ((total_ram_mb / 3).clamp(2048, 8192)) as u32
+    } else {
+        cfg.max_ram_mb
+    }
+}
+
+fn escape_cmd_echo(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '\r' | '\n' => out.push(' '),
+            '%' => out.push_str("%%"),
+            '^' | '&' | '|' | '<' | '>' => {
+                out.push('^');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 pub fn open_shell_target(target: impl AsRef<std::ffi::OsStr>) {
@@ -425,6 +461,9 @@ pub fn read_wallpaper_data_url(path: String) -> Option<String> {
 
 #[tauri::command]
 pub fn load_instance_profile(instance_id: String, state: State<'_, AppState>) -> InstanceProfile {
+    if !world_tools::is_safe_single_segment(&instance_id) {
+        return InstanceProfile::default();
+    }
     let cfg = state.cfg.lock().unwrap();
     let vdir = PathBuf::from(&cfg.game_path).join("versions").join(&instance_id);
     config::load_instance_profile(&vdir)
@@ -432,6 +471,9 @@ pub fn load_instance_profile(instance_id: String, state: State<'_, AppState>) ->
 
 #[tauri::command]
 pub fn save_instance_profile(instance_id: String, profile: InstanceProfile, state: State<'_, AppState>) {
+    if !world_tools::is_safe_single_segment(&instance_id) {
+        return;
+    }
     let cfg = state.cfg.lock().unwrap();
     if state.persist_config {
         let vdir = PathBuf::from(&cfg.game_path).join("versions").join(&instance_id);
@@ -451,7 +493,7 @@ pub fn clear_disk_cache() -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
-    loader::check_github_update("v1.2.0").await
+    loader::check_github_update("v2.0.0").await
 }
 
 #[tauri::command]
@@ -804,18 +846,16 @@ pub async fn launch_instance(
                 }
             }
             if exited {
-                telemetry::record_play_session(
-                    &sess_inst_id,
-                    &sess_mc_ver,
-                    &sess_loader,
-                    sess_started,
-                    elapsed_secs,
-                    exit_code,
-                    peak_ram_mb,
-                );
+                let mut was_killed = false;
                 if let Some(st) = app_handle.try_state::<AppState>() {
-                    *st.live_pid.lock().unwrap() = None;
-                    *st.live_process.lock().unwrap() = None;
+                    was_killed = st.killed_pids.lock().unwrap().remove(&pid);
+                    {
+                        let mut lp = st.live_pid.lock().unwrap();
+                        if *lp == Some(pid) {
+                            *lp = None;
+                            *st.live_process.lock().unwrap() = None;
+                        }
+                    }
                     let cfg_snap = {
                         let mut cfg = st.cfg.lock().unwrap();
                         cfg.total_play_seconds += elapsed_secs;
@@ -824,7 +864,24 @@ pub async fn launch_instance(
                     };
                     let _ = app_handle.emit("config-updated", &cfg_snap);
                 }
-                let _ = app_handle.emit("launch-exit", LaunchExitPayload { exit_code, elapsed_secs, tail });
+                telemetry::record_play_session(
+                    &sess_inst_id,
+                    &sess_mc_ver,
+                    &sess_loader,
+                    sess_started,
+                    elapsed_secs,
+                    if was_killed { 0 } else { exit_code },
+                    peak_ram_mb,
+                );
+                let _ = app_handle.emit(
+                    "launch-exit",
+                    LaunchExitPayload {
+                        exit_code,
+                        elapsed_secs,
+                        tail,
+                        was_killed,
+                    },
+                );
                 break;
             }
         }
@@ -2036,8 +2093,15 @@ pub async fn p2p_status_cmd(
 ) -> Result<P2pStatusDto, String> {
     let p2p_arc = Arc::clone(&state.p2p);
     tokio::task::spawn_blocking(move || {
-        let mut g = p2p_arc.lock().unwrap();
-        p2p::build_status_dto(&mut g, query_peers)
+        let mut dto = {
+            let mut g = p2p_arc.lock().unwrap();
+            p2p::build_status_snapshot(&mut g)
+        };
+        // Query peers strictly outside the P2P runtime mutex so stop/exit never deadlocks.
+        if dto.running && query_peers {
+            dto.peers = p2p::query_easytier_peers();
+        }
+        dto
     })
     .await
     .map_err(|e| e.to_string())
@@ -2122,6 +2186,7 @@ pub async fn kill_live_process_cmd(state: State<'_, AppState>) -> Result<(), Str
     let Some(pid) = pid else {
         return Err("当前没有正在运行的游戏实例".into());
     };
+    state.killed_pids.lock().unwrap().insert(pid);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         #[cfg(windows)]
         {
@@ -2270,18 +2335,53 @@ pub async fn list_config_files_cmd(
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
-pub async fn read_config_file_cmd(path: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || world_tools::read_config_file(Path::new(&path)))
-        .await
-        .map_err(|e| e.to_string())?
+fn verify_path_inside_config_dir(gdir: &Path, target: &Path) -> Result<PathBuf, String> {
+    let cfg_dir = gdir.join("config");
+    let canon_root = std::fs::canonicalize(&cfg_dir)
+        .map_err(|_| "当前实例不存在 config 目录".to_string())?;
+    let canon_target = std::fs::canonicalize(target)
+        .map_err(|e| format!("无法访问目标配置文件: {}", e))?;
+    if !canon_target.starts_with(&canon_root) {
+        return Err("拒绝访问非当前实例 config 目录下的文件".into());
+    }
+    Ok(canon_target)
 }
 
 #[tauri::command]
-pub async fn save_config_file_cmd(path: String, content: String) -> Result<String, String> {
-    tokio::task::spawn_blocking(move || world_tools::save_config_file(Path::new(&path), &content))
-        .await
-        .map_err(|e| e.to_string())?
+pub async fn read_config_file_cmd(
+    instance_id: String,
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        let safe_path = verify_path_inside_config_dir(&gdir, Path::new(&path))?;
+        world_tools::read_config_file(&safe_path)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub async fn save_config_file_cmd(
+    instance_id: String,
+    path: String,
+    content: String,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let gdir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        let safe_path = verify_path_inside_config_dir(&gdir, Path::new(&path))?;
+        world_tools::save_config_file(&safe_path, &content)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -2341,6 +2441,11 @@ pub async fn export_launch_bat_cmd(
         .find(|i| !i.is_broken && i.id == instance_id)
         .cloned()
         .ok_or_else(|| format!("未找到实例 {}", instance_id))?;
+    if !world_tools::is_safe_single_segment(&inst.id)
+        || inst.id.contains(['\r', '\n', '"'])
+    {
+        return Err("实例名包含不安全字符，无法安全生成批处理脚本".into());
+    }
     let prof = config::load_instance_profile(&inst.version_dir);
     let java_exe = if prof.custom_java && !prof.java_path.trim().is_empty() {
         prof.java_path
@@ -2355,14 +2460,22 @@ pub async fn export_launch_bat_cmd(
     let self_exe = std::env::current_exe()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|_| "tsuru-launcher.exe".into());
+    let safe_id_echo = escape_cmd_echo(&inst.id);
+    let safe_loader = inst.loader.replace(['\r', '\n'], " ");
+    let safe_mc = inst.mc_version.replace(['\r', '\n'], " ");
+    let safe_gdir = gdir.display().to_string().replace(['\r', '\n'], " ");
+    let safe_java = java_exe.replace(['\r', '\n'], " ");
+    let safe_exe = self_exe.replace(['\r', '\n', '"'], "");
     let script = format!(
-        "@echo off\r\nchcp 65001 >nul\r\nREM Tsuru Launcher 独立启动脚本 — 实例：{id} ({loader} {mc})\r\nREM 游戏目录：{gdir}\r\nREM Java 运行时：{java}\r\necho 正在通过 Tsuru Launcher 启动 {id} ...\r\nstart \"\" \"{exe}\" --launch \"{id}\"\r\n",
-        id = inst.id,
-        loader = inst.loader,
-        mc = inst.mc_version,
-        gdir = gdir.display(),
-        java = java_exe,
-        exe = self_exe,
+        "@echo off\r\nchcp 65001 >nul\r\nREM Tsuru Launcher 独立启动脚本 — 实例：{id_rem} ({loader} {mc})\r\nREM 游戏目录：{gdir}\r\nREM Java 运行时：{java}\r\necho 正在通过 Tsuru Launcher 启动 {id_echo} ...\r\nstart \"\" \"{exe}\" --launch \"{id_arg}\"\r\n",
+        id_rem = inst.id.replace(['\r', '\n'], " "),
+        loader = safe_loader,
+        mc = safe_mc,
+        gdir = safe_gdir,
+        java = safe_java,
+        id_echo = safe_id_echo,
+        exe = safe_exe,
+        id_arg = inst.id,
     );
     std::fs::write(&out_path, script).map_err(|e| e.to_string())?;
     Ok(Some(out_path.to_string_lossy().to_string()))
@@ -2418,7 +2531,7 @@ pub async fn build_ai_crash_prompt_cmd(
             .or_else(|| instances.iter().find(|i| !i.is_broken));
         let (inst_name, mc_ver, loader_name, gdir, ram_mb, java_str) = if let Some(i) = inst {
             let prof = config::load_instance_profile(&i.version_dir);
-            let ram = if prof.custom_memory { prof.max_ram_mb } else { cfg.max_ram_mb };
+            let ram = effective_alloc_ram_mb(&cfg, &prof);
             let javas = java::detect_java_runtimes(&mc_dir);
             let jtxt = java::pick_best_java(&javas, i.required_java)
                 .and_then(|p| javas.iter().find(|j| j.path == p).map(|j| format!("Java {} ({})", j.major, j.vendor)))
@@ -2481,7 +2594,7 @@ pub async fn export_instance_share_code_cmd(
             .find(|i| !i.is_broken && i.id == instance_id)
             .ok_or_else(|| format!("未找到有效实例 {}", instance_id))?;
         let prof = config::load_instance_profile(&inst.version_dir);
-        let ram = if prof.custom_memory { prof.max_ram_mb } else { g.max_ram_mb };
+        let ram = effective_alloc_ram_mb(&g, &prof);
         (
             inst.mc_version,
             inst.loader,
@@ -2617,4 +2730,151 @@ pub async fn save_skin_render_png_cmd(
     };
     std::fs::write(&out_path, &bytes).map_err(|e| format!("保存 PNG 失败: {}", e))?;
     Ok(Some(out_path.to_string_lossy().to_string()))
+}
+
+// ── 16. V1.9 PACK: EXTERNAL LAUNCHER IMPORTER & PRE-LAUNCH FLIGHT CHECK ──────
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FlightIssue {
+    pub severity: String, // "critical" | "warn"
+    pub title: String,
+    pub detail: String,
+    pub fix_action: Option<String>,
+    pub fix_label: Option<String>,
+    pub fix_payload: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FlightCheckReport {
+    pub instance_id: String,
+    pub can_launch_clean: bool,
+    pub issues: Vec<FlightIssue>,
+}
+
+#[tauri::command]
+pub async fn pre_launch_flight_check_cmd(
+    instance_id: String,
+    state: State<'_, AppState>,
+) -> Result<FlightCheckReport, String> {
+    let cfg = state.cfg.lock().unwrap().clone();
+    tokio::task::spawn_blocking(move || {
+        let mut issues = Vec::new();
+        if cfg.accounts.is_empty() {
+            issues.push(FlightIssue {
+                severity: "critical".into(),
+                title: "尚未登录任何游戏账号".into(),
+                detail: "请先添加微软正版、第三方外置或离线账号再启动。".into(),
+                fix_action: Some("flight-open-login".into()),
+                fix_label: Some("去添加账号".into()),
+                fix_payload: None,
+            });
+        }
+        let mc_dir = PathBuf::from(&cfg.game_path);
+        let instances = minecraft::scan_local_instances(&mc_dir);
+        let Some(inst) = instances.iter().find(|i| !i.is_broken && i.id == instance_id) else {
+            issues.push(FlightIssue {
+                severity: "critical".into(),
+                title: format!("实例「{}」配置损坏或不存在", instance_id),
+                detail: "未在本地版本目录找到有效的版本 JSON 文件，请刷新实例库或重新安装该版本。".into(),
+                fix_action: None,
+                fix_label: None,
+                fix_payload: None,
+            });
+            return FlightCheckReport {
+                instance_id,
+                can_launch_clean: false,
+                issues,
+            };
+        };
+        let prof = config::load_instance_profile(&inst.version_dir);
+        let javas = java::detect_java_runtimes(&mc_dir);
+        let has_custom_java = (prof.custom_java
+            && !prof.java_path.trim().is_empty()
+            && Path::new(&prof.java_path).is_file())
+            || (!cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file());
+        if !prof.ignore_java_warning
+            && !has_custom_java
+            && javas.iter().all(|j| j.major < inst.required_java)
+        {
+            issues.push(FlightIssue {
+                severity: "critical".into(),
+                title: format!("缺少 Java {} 运行时", inst.required_java),
+                detail: format!("实例 {} 需要 Java {}+，当前本机未检测到兼容版本。", inst.id, inst.required_java),
+                fix_action: Some("flight-install-java".into()),
+                fix_label: Some(format!("一键装 JRE {}", inst.required_java)),
+                fix_payload: Some(inst.required_java.to_string()),
+            });
+        }
+        let gdir = resolve_game_dir(&cfg, &inst.id);
+        let mod_list = mods::scan_mods_dir(&gdir.join("mods"));
+        let audit = mods::audit_mods(&mod_list, &inst.loader);
+        for issue in audit.issues.into_iter().filter(|x| x.severity == "error").take(4) {
+            issues.push(FlightIssue {
+                severity: "critical".into(),
+                title: issue.title,
+                detail: issue.detail,
+                fix_action: issue.action_path.as_ref().map(|_| "flight-disable-mod".into()),
+                fix_label: issue.action_path.as_ref().map(|_| "一键禁用冲突 Mod".into()),
+                fix_payload: issue.action_path,
+            });
+        }
+        let mut sys = System::new();
+        sys.refresh_memory();
+        let avail_mb = (sys.available_memory() / (1024 * 1024)) as u32;
+        let alloc_mb = effective_alloc_ram_mb(&cfg, &prof);
+        if avail_mb > 0 && alloc_mb > avail_mb.saturating_add(1536) {
+            issues.push(FlightIssue {
+                severity: "warn".into(),
+                title: format!("分配内存 ({} MB) 高于当前可用空闲内存 ({} MB)", alloc_mb, avail_mb),
+                detail: "继续启动可能导致系统频繁写入虚拟内存卡顿，建议先关闭多余浏览器标签或下调内存。".into(),
+                fix_action: None,
+                fix_label: None,
+                fix_payload: None,
+            });
+        }
+        let has_critical = issues.iter().any(|i| i.severity == "critical");
+        FlightCheckReport {
+            instance_id: inst.id.clone(),
+            can_launch_clean: !has_critical,
+            issues,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn discover_external_profiles_cmd() -> Result<Vec<ExternalProfile>, String> {
+    tokio::task::spawn_blocking(importer::discover_external_profiles)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub async fn import_external_profile_cmd(
+    src_game_dir: String,
+    dst_instance_id: String,
+    include_mods: bool,
+    include_worlds: bool,
+    include_packs: bool,
+    include_configs: bool,
+    state: State<'_, AppState>,
+) -> Result<ImportSummary, String> {
+    let dst_dir = {
+        let g = state.cfg.lock().unwrap();
+        resolve_game_dir(&g, &dst_instance_id)
+    };
+    tokio::task::spawn_blocking(move || {
+        importer::import_from_external_dir(
+            Path::new(&src_game_dir),
+            &dst_dir,
+            include_mods,
+            include_worlds,
+            include_packs,
+            include_configs,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }

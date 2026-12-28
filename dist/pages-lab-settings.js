@@ -376,10 +376,10 @@ function renderP2pRoom(S) {
 
       ${S.p2pDownloading && S.p2pDlProgress ? `<div class="inset-card col" style="padding:10px 13px;gap:6px">
         <div class="row-between" style="font-size:11.5px;color:var(--t2)">
-          <span>${esc(S.p2pDlProgress.stage || '正在下载 EasyTier...')}</span>
-          <span class="mono" style="color:var(--accent);font-weight:700">${S.p2pDlProgress.percent || 0}%</span>
+          <span id="p2p-dl-stage">${esc(S.p2pDlProgress.stage || '正在下载 EasyTier...')}</span>
+          <span id="p2p-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${S.p2pDlProgress.percent || 0}%</span>
         </div>
-        <div class="update-prog-track"><div class="update-prog-fill" style="width:${S.p2pDlProgress.percent || 0}%"></div></div>
+        <div class="update-prog-track"><div id="p2p-dl-fill" class="update-prog-fill" style="width:${S.p2pDlProgress.percent || 0}%"></div></div>
       </div>` : ''}
 
       ${st.running ? `
@@ -1234,7 +1234,7 @@ export function renderSettings(S) {
         <div class="settings-row col" style="align-items:stretch;gap:10px">
           <div class="row-between" style="flex-wrap:wrap;gap:8px">
             <div>
-              <div style="font-size:14px;font-weight:600">Tsuru Launcher v1.2.0（Rust + Tauri v2）</div>
+              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.0（Rust + Tauri v2）</div>
               <div style="font-size:12px;color:var(--t3)">${S.updateResult ? (S.updateResult.is_newer ? `发现新版本 ${esc(S.updateResult.latest_tag)}${S.updateResult.asset_size_bytes ? ` · ${(S.updateResult.asset_size_bytes / (1024 * 1024)).toFixed(2)} MB` : ''}` : `已是最新版本 (${esc(S.updateResult.latest_tag)})`) : '通过 GitHub Releases SemVer 检测更新，支持 SHA-256 校验一键热更'}</div>
             </div>
             <div class="row" style="flex-wrap:wrap">

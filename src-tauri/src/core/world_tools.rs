@@ -46,14 +46,26 @@ pub struct ScreenshotItem {
     pub thumb_data_url: String,
 }
 
+pub fn is_safe_single_segment(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() || t == "." || t == ".." || t.contains('/') || t.contains('\\') || t.contains(':') || t.contains('\0') {
+        return false;
+    }
+    let mut comps = Path::new(t).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
 fn instance_backups_dir(instance_id: &str) -> PathBuf {
     let safe: String = instance_id
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' })
         .collect();
-    let dir = tsuru_appdata_dir()
-        .join("backups")
-        .join(if safe.is_empty() { "default".to_string() } else { safe });
+    let folder = if is_safe_single_segment(&safe) {
+        safe
+    } else {
+        "default".to_string()
+    };
+    let dir = tsuru_appdata_dir().join("backups").join(folder);
     let _ = fs::create_dir_all(&dir);
     dir
 }
@@ -259,7 +271,7 @@ pub fn backup_world_zip(
     instance_id: &str,
     folder_name: &str,
 ) -> Result<WorldBackupInfo, String> {
-    if folder_name.contains('/') || folder_name.contains('\\') || folder_name.contains("..") {
+    if !is_safe_single_segment(folder_name) {
         return Err("无效的世界目录名".into());
     }
     let world_dir = game_dir.join("saves").join(folder_name);
@@ -332,35 +344,67 @@ pub fn restore_world_backup(
         return Err("备份 ZIP 文件不存在".into());
     }
     let clean_name = world_name.trim();
-    if clean_name.is_empty() || clean_name.contains('/') || clean_name.contains('\\') || clean_name.contains("..") {
+    if !is_safe_single_segment(clean_name) {
         return Err("无效的目标世界名称".into());
     }
-    let target_dir = game_dir.join("saves").join(clean_name);
-    // Safely move current world folder to Windows Recycle Bin before overwriting!
-    if target_dir.exists() {
-        win_dialog::delete_to_recycle_bin(&target_dir)?;
-    }
-    fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
-
+    // Step 1: Validate & extract archive into a staging temp folder FIRST (so corrupted ZIP never destroys the live world!)
     let f = fs::File::open(backup_path).map_err(|e| e.to_string())?;
     let mut archive = zip::ZipArchive::new(f).map_err(|e| format!("无法打开备份压缩包: {}", e))?;
+
+    let saves_dir = game_dir.join("saves");
+    fs::create_dir_all(&saves_dir).map_err(|e| e.to_string())?;
+    let stamp = chrono::Local::now().timestamp_millis();
+    let tmp_dir = saves_dir.join(format!(".tsuru_restore_{}_{}", clean_name, stamp));
+    fs::create_dir_all(&tmp_dir).map_err(|e| e.to_string())?;
+
+    const MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+    const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
+    let mut total_written = 0u64;
     let mut count = 0usize;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        let Some(rel) = safe_rel_path(entry.name()) else {
-            continue;
-        };
-        let out_path = target_dir.join(rel);
-        if entry.is_dir() {
-            let _ = fs::create_dir_all(&out_path);
-        } else {
-            if let Some(parent) = out_path.parent() {
-                let _ = fs::create_dir_all(parent);
+    let extract_res: Result<(), String> = (|| {
+        for i in 0..archive.len() {
+            let entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            let Some(rel) = safe_rel_path(entry.name()) else {
+                continue;
+            };
+            let out_path = tmp_dir.join(rel);
+            if entry.is_dir() {
+                let _ = fs::create_dir_all(&out_path);
+            } else {
+                if let Some(parent) = out_path.parent() {
+                    let _ = fs::create_dir_all(parent);
+                }
+                let mut out = fs::File::create(&out_path).map_err(|e| e.to_string())?;
+                let mut limited = std::io::Read::take(entry, MAX_FILE_BYTES + 1);
+                let n = std::io::copy(&mut limited, &mut out).map_err(|e| e.to_string())?;
+                if n > MAX_FILE_BYTES {
+                    return Err("备份包内单文件超过 512 MB 安全上限，已中止还原".into());
+                }
+                total_written = total_written.saturating_add(n);
+                if total_written > MAX_TOTAL_BYTES {
+                    return Err("备份包解压总体积超过 2 GB 安全上限，已中止还原".into());
+                }
+                count += 1;
             }
-            let mut out = fs::File::create(&out_path).map_err(|e| e.to_string())?;
-            std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-            count += 1;
         }
+        Ok(())
+    })();
+    if let Err(e) = extract_res {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(e);
+    }
+
+    // Step 2: Extraction succeeded — now safely recycle old world & swap staging dir into place!
+    let target_dir = saves_dir.join(clean_name);
+    if target_dir.exists() {
+        if let Err(e) = win_dialog::delete_to_recycle_bin(&target_dir) {
+            let _ = fs::remove_dir_all(&tmp_dir);
+            return Err(e);
+        }
+    }
+    if let Err(e) = fs::rename(&tmp_dir, &target_dir) {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(format!("替换还原目录失败: {}", e));
     }
     Ok(format!("已还原世界「{}」（{} 个文件，旧存档已安全移入回收站）", clean_name, count))
 }
@@ -427,18 +471,15 @@ pub fn copy_image_to_clipboard(path: &Path) -> Result<(), String> {
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let p_str = path.to_string_lossy().replace('\'', "''");
-        let ps = format!(
-            "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
+        let ps = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;\
              Add-Type -AssemblyName System.Windows.Forms;\
              Add-Type -AssemblyName System.Drawing;\
-             $img=[System.Drawing.Image]::FromFile('{p}');\
+             $img=[System.Drawing.Image]::FromFile($env:TSURU_IMG_PATH);\
              [System.Windows.Forms.Clipboard]::SetImage($img);\
-             $img.Dispose();",
-            p = p_str
-        );
+             $img.Dispose();";
         let status = std::process::Command::new("powershell.exe")
-            .args(["-NoProfile", "-STA", "-NonInteractive", "-Command", &ps])
+            .env("TSURU_IMG_PATH", path)
+            .args(["-NoProfile", "-STA", "-NonInteractive", "-Command", ps])
             .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map_err(|e| format!("调用剪贴板失败: {}", e))?;
@@ -558,17 +599,19 @@ pub fn list_resource_packs_rich(game_dir: &Path) -> Vec<RichResourcePack> {
             }
         } else if let Ok(file) = fs::File::open(&p) {
             if let Ok(mut zip) = zip::ZipArchive::new(file) {
-                if let Ok(mut meta_e) = zip.by_name("pack.mcmeta") {
+                if let Ok(meta_e) = zip.by_name("pack.mcmeta") {
                     let mut buf = String::new();
-                    if std::io::Read::read_to_string(&mut meta_e, &mut buf).is_ok() {
+                    if std::io::Read::read_to_string(&mut std::io::Read::take(meta_e, 128 * 1024), &mut buf).is_ok() {
                         let (d, f) = parse_mcmeta_json(&buf);
                         description = d;
                         pack_format = f;
                     }
                 }
-                if let Ok(mut img_e) = zip.by_name("pack.png") {
+                if let Ok(img_e) = zip.by_name("pack.png") {
                     let mut buf = Vec::new();
-                    if std::io::Read::read_to_end(&mut img_e, &mut buf).is_ok() && buf.len() <= 2_000_000 {
+                    if std::io::Read::read_to_end(&mut std::io::Read::take(img_e, 2_000_001), &mut buf).is_ok()
+                        && buf.len() <= 2_000_000
+                    {
                         icon_data_url = Some(format!(
                             "data:image/png;base64,{}",
                             base64::engine::general_purpose::STANDARD.encode(buf)
@@ -723,8 +766,16 @@ pub fn diff_two_instances(
 ) -> InstanceDiffReport {
     use crate::core::mods;
     use std::collections::HashMap;
-    let lmods = mods::scan_mods_dir(&left_game_dir.join("mods"));
-    let rmods = mods::scan_mods_dir(&right_game_dir.join("mods"));
+    let mut lmods: Vec<mods::ModJarInfo> = mods::scan_mods_dir(&left_game_dir.join("mods"))
+        .into_iter()
+        .filter(|m| !m.disabled)
+        .collect();
+    let mut rmods: Vec<mods::ModJarInfo> = mods::scan_mods_dir(&right_game_dir.join("mods"))
+        .into_iter()
+        .filter(|m| !m.disabled)
+        .collect();
+    lmods.sort_by(|a, b| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase()));
+    rmods.sort_by(|a, b| a.file_name.to_ascii_lowercase().cmp(&b.file_name.to_ascii_lowercase()));
 
     let key_of = |m: &mods::ModJarInfo| -> String {
         if !m.mod_id.trim().is_empty() {
@@ -853,5 +904,18 @@ mod tests {
         copy_mod_to_instance(&d1.join("mods").join("only_a.jar"), &d2).unwrap();
         assert!(d2.join("mods").join("only_a.jar").is_file());
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn single_segment_guard_blocks_traversal() {
+        assert!(is_safe_single_segment("1.21.4-Fabric"));
+        assert!(is_safe_single_segment("我的世界存档 01"));
+        assert!(!is_safe_single_segment(""));
+        assert!(!is_safe_single_segment("."));
+        assert!(!is_safe_single_segment(".."));
+        assert!(!is_safe_single_segment("../escape"));
+        assert!(!is_safe_single_segment("a\\b"));
+        assert!(!is_safe_single_segment("C:evil"));
+        assert!(!is_safe_single_segment("foo\0bar"));
     }
 }

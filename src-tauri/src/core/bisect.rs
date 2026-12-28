@@ -34,23 +34,27 @@ fn save_bisect_session(game_dir: &Path, sess: &BisectSession) -> Result<(), Stri
     fs::write(state_file(game_dir), json).map_err(|e| format!("保存二分排查状态失败: {}", e))
 }
 
-fn set_mod_enabled_state(mods_dir: &Path, orig_name: &str, enable: bool) {
+fn set_mod_enabled_state(mods_dir: &Path, orig_name: &str, enable: bool) -> Result<(), String> {
     let enabled_path = mods_dir.join(orig_name);
     let disabled_path = mods_dir.join(format!("{}.disabled", orig_name));
     if enable {
         if !enabled_path.exists() && disabled_path.exists() {
-            let _ = fs::rename(&disabled_path, &enabled_path);
+            fs::rename(&disabled_path, &enabled_path)
+                .map_err(|e| format!("无法启用模组 {}（请确认游戏已关闭）: {}", orig_name, e))?;
         }
     } else if enabled_path.exists() && !disabled_path.exists() {
-        let _ = fs::rename(&enabled_path, &disabled_path);
+        fs::rename(&enabled_path, &disabled_path)
+            .map_err(|e| format!("无法禁用模组 {}（请确认游戏已关闭）: {}", orig_name, e))?;
     }
+    Ok(())
 }
 
-fn apply_enabled_set(mods_dir: &Path, all_orig: &[String], enabled_names: &[String]) {
+fn apply_enabled_set(mods_dir: &Path, all_orig: &[String], enabled_names: &[String]) -> Result<(), String> {
     let want: HashSet<&str> = enabled_names.iter().map(|s| s.as_str()).collect();
     for orig in all_orig {
-        set_mod_enabled_state(mods_dir, orig, want.contains(orig.as_str()));
+        set_mod_enabled_state(mods_dir, orig, want.contains(orig.as_str()))?;
     }
+    Ok(())
 }
 
 fn calc_rounds(n: usize) -> u32 {
@@ -93,7 +97,7 @@ pub fn start_bisect(instance_id: &str, game_dir: &Path) -> Result<BisectSession,
     let parked_half = enabled[mid..].to_vec();
     let max_rounds_est = calc_rounds(enabled.len());
 
-    apply_enabled_set(&mods_dir, &enabled, &testing_half);
+    apply_enabled_set(&mods_dir, &enabled, &testing_half)?;
 
     let sess = BisectSession {
         instance_id: instance_id.to_string(),
@@ -149,7 +153,7 @@ pub fn step_bisect(game_dir: &Path, crashed: bool) -> Result<BisectSession, Stri
         sess.status = "inconclusive".into();
         sess.testing_half.clear();
         sess.parked_half.clear();
-        apply_enabled_set(&mods_dir, &sess.original_enabled, &sess.original_enabled);
+        apply_enabled_set(&mods_dir, &sess.original_enabled, &sess.original_enabled)?;
         save_bisect_session(game_dir, &sess)?;
         return Ok(sess);
     }
@@ -167,7 +171,7 @@ pub fn step_bisect(game_dir: &Path, crashed: bool) -> Result<BisectSession, Stri
             .filter(|m| *m != &culprit)
             .cloned()
             .collect();
-        apply_enabled_set(&mods_dir, &sess.original_enabled, &keep_enabled);
+        apply_enabled_set(&mods_dir, &sess.original_enabled, &keep_enabled)?;
         sess.history.push(format!(
             "精准锁定问题模组：{}（已自动保持其禁用，其余 {} 个模组已全部恢复启用）",
             culprit,
@@ -181,7 +185,7 @@ pub fn step_bisect(game_dir: &Path, crashed: bool) -> Result<BisectSession, Stri
     sess.testing_half = sess.suspects[..mid].to_vec();
     sess.parked_half = sess.suspects[mid..].to_vec();
     sess.round += 1;
-    apply_enabled_set(&mods_dir, &sess.original_enabled, &sess.testing_half);
+    apply_enabled_set(&mods_dir, &sess.original_enabled, &sess.testing_half)?;
     save_bisect_session(game_dir, &sess)?;
     Ok(sess)
 }
@@ -191,7 +195,7 @@ pub fn abort_and_restore_bisect(game_dir: &Path) -> Result<usize, String> {
         .ok_or_else(|| "没有需要恢复的二分排查状态".to_string())?;
     let mods_dir = game_dir.join("mods");
     let count = sess.original_enabled.len();
-    apply_enabled_set(&mods_dir, &sess.original_enabled, &sess.original_enabled);
+    apply_enabled_set(&mods_dir, &sess.original_enabled, &sess.original_enabled)?;
     let _ = fs::remove_file(state_file(game_dir));
     Ok(count)
 }
@@ -199,6 +203,9 @@ pub fn abort_and_restore_bisect(game_dir: &Path) -> Result<usize, String> {
 pub fn finish_bisect_keep_disabled(game_dir: &Path) -> Result<String, String> {
     let sess = load_bisect_session(game_dir)
         .ok_or_else(|| "当前没有已完成的排查会话".to_string())?;
+    if sess.status != "found" {
+        return Err("排查尚未定位完成，请先继续测试或点击「中止并恢复原状」".into());
+    }
     let culprit = sess.culprit.unwrap_or_default();
     let _ = fs::remove_file(state_file(game_dir));
     Ok(culprit)

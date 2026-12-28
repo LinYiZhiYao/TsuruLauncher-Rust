@@ -176,8 +176,18 @@ async fn do_slp(host: &str, port: u16, addr: &str, orig: &str) -> Result<ServerS
     let favicon_data_url = v
         .get("favicon")
         .and_then(|x| x.as_str())
-        .filter(|s| s.starts_with("data:image/"))
-        .map(|s| s.replace(['\r', '\n'], ""));
+        .and_then(|s| {
+            let clean = s.replace(['\r', '\n', ' '], "");
+            let b64 = clean.strip_prefix("data:image/png;base64,")?;
+            if b64.is_empty() || b64.len() > 262_144 {
+                return None;
+            }
+            if b64.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=') {
+                Some(clean)
+            } else {
+                None
+            }
+        });
     let player_sample = v
         .get("players")
         .and_then(|p| p.get("sample"))

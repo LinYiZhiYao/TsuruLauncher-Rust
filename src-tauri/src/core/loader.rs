@@ -660,7 +660,7 @@ pub async fn check_github_update(current_tag: &str) -> Result<UpdateCheckResult,
         return Err(format!("GitHub 返回 HTTP {}", resp.status().as_u16()));
     }
     let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-    let tag = v.get("tag_name").and_then(|s| s.as_str()).unwrap_or("v1.2.0").to_string();
+    let tag = v.get("tag_name").and_then(|s| s.as_str()).unwrap_or("v2.0.0").to_string();
     let url = v
         .get("html_url")
         .and_then(|s| s.as_str())

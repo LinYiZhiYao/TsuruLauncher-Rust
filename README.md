@@ -30,7 +30,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 | **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
 | **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~5.4 MB**（复用系统 WebView2） |
 | **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
-| **同步版本** | `v1.2.0` | `v1.2.0` |
+| **最新版本** | `v1.2.0` | **`v2.0.0`（Rust 旗舰迭代版）** |
 | **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
 
 ---
@@ -84,9 +84,11 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 ![一键精选配方中心](docs/screenshots/recipes-dark.png)
 
-**实例库** — 分段胶囊筛选、搜索过滤、一键克隆 / 快捷方式 / 加载器 / 设置 / 启动，以及全毛玻璃创建实例向导
+**实例库 & 跨启动器一键迁移导入** — 分段胶囊筛选、搜索过滤、一键克隆 / 快捷方式 / 加载器 / 设置 / 启动、全毛玻璃创建实例向导，以及自动发现 Prism Launcher / MultiMC / Modrinth App（或手动选择 PCL2 / HMCL 目录）安全迁移模组、存档（防覆盖自动重命名）、资源包与配置
 
 ![实例库](docs/screenshots/download.png)
+
+![跨启动器一键迁移导入](docs/screenshots/importer-dark.png)
 
 **皮肤选择器** — Three.js WebGL 3D 角色实时预览（支持拖动旋转、正背面切换、Slim/Classic 切换、**4 动作模式：呼吸/行走/旋转/定格**、**一键导出透明背景 3D 立绘 PNG**、64×64 PNG 拖放导入、**按正版玩家名一键拉取 3D 皮肤**与正版账号上传同步）
 
@@ -132,8 +134,8 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 | 文件 | 说明 |
 |------|------|
-| `Tsuru-Launcher-Rust-Setup-v1.2.0.exe` | **安装版（推荐）**：仅 ~5.4 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
-| `Tsuru-Rust-v1.2.0.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
+| `Tsuru-Launcher-Rust-Setup-v2.0.0.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
+| `Tsuru-Rust-v2.0.0.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
 | `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
 
 **运行要求**：Windows 10 / 11（64 位），系统自带 Microsoft Edge WebView2 运行时（Windows 11 已预装；Windows 10 若缺失可从 [Microsoft 官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。
@@ -188,15 +190,29 @@ TsuruLauncher-Rust/
 │   ├── assets/                    内置 9 套官方默认皮肤与 620 题 NCRE Python 题库
 │   └── src/
 │       ├── main.rs                Tauri 入口、CLI 参数解析与全局文件拖放监听
-│       ├── commands.rs            118 项前后端 IPC 命令桥接与无损窗口截图命令
+│       ├── commands.rs            121 项前后端 IPC 命令桥接与无损窗口截图命令
 │       └── core/                  auth / dpapi / config / minecraft / mojang / loader /
 │                                  modrinth / mods / bisect / game_options / world_tools /
-│                                  nbt / p2p / fps_doctor / telemetry / storage / share_code / updater /
-│                                  skin / java / crash / server_ping / quiz / ai_tools / parity_services / win_dialog
+│                                  nbt / p2p / fps_doctor / telemetry / storage / share_code /
+│                                  importer / updater / skin / java / crash / server_ping /
+│                                  quiz / ai_tools / parity_services / win_dialog
 └── docs/screenshots/              README 实机验收截图
 ```
 
 ## 版本历史
+
+### v2.0.0 — Rust + Tauri v2 旗舰大版本（32 大创新功能 + 全库安全加固 + 24 项单元测试）
+
+- **跨启动器一键迁移导入（`core/importer.rs`）**：自动发现本机 Prism Launcher / MultiMC / Modrinth App 实例，同时支持手动选择任意 PCL2 / HMCL / `.minecraft` 实例文件夹；可勾选迁移 `mods`、存档（同名世界自动追加 `-imported` 后缀防覆盖）、资源包/光影与 `config`/`options.txt`。
+- **启动前健康预检拦截（Pre-Launch Flight Check）**：每次启动前毫秒级检查缺失账号、缺失 Java 运行时（支持自定义便携 JDK 路径）、冲突/重复 Mod 与内存余量，阻断性异常弹出液态玻璃一键修复卡（装 JRE / 禁用冲突 Mod / 登录），同时保留「忽略风险强制启动」逃生口。
+- **首页信息网格最近世界 QuickPlay 一键直进 & Apple 键盘快捷键速查表**：首页网格卡片直接为最近存档提供「直进」按钮（MC 1.20+ `--quickPlaySingleplayer`）；按 `?` 或 `Ctrl+/` 随时呼出全站快捷键与文件拖放手势速查表。
+- **17 项深度对抗安全与稳定性审计全清零**：
+  - 修复超长中文/UTF-8 崩溃日志字符边界截断 Panic、修复远程服务器 Favicon/MOTD XSS 风险并严格校验 PNG Base64 与体积上限；
+  - 全面封堵 `resolve_game_dir` / 存档备份还原 / `config` 编辑器路径穿越（`is_safe_single_segment` + `canonicalize` 白名单），还原 ZIP 先验包+防炸弹限流（512MB/2GB）再入回收站；
+  - 修复 PowerShell 剪贴板路径环境变量注入与 `.bat` 元字符转义，为 Deflate 分享码与 `pack.mcmeta`/`pack.png` 增加防解压炸弹上限；
+  - EasyTier P2P 升级 Windows `BCryptGenRandom` 真加密随机令牌、严格校验邀请码防 CLI 参数注入与回环死循环、`SO_REUSEADDR` 多播端口复用、流式下载完整性校核与 2.5s 无锁超时 Peer 查询；
+  - 修复 `launch-exit` 时长双倍叠加与手动强杀误弹崩溃窗、并发会话日志全局原子落盘、异步输入防竞态序列号、同页工具切换强制刷新与 glTF 3D 皮肤行走骨骼动画。
+- **24 项 Rust 单元测试 100% 通过 + 0 警告编译**（含 UTF-8 截断、路径穿越防护、邀请码注入拦截、CSPRNG、NBT、二分排查、无损选项回写、存储分析与跨启动器迁移回归测试）。
 
 ### v1.2.0 — Rust + Tauri v2 全量对等与深度打磨版（与 WPF v1.2.0 同步）
 

@@ -301,9 +301,12 @@ function renderHomeWidgetBody(S, key) {
         ${S.worlds.length ? S.worlds.slice(0, 3).map((w) => {
           const wName = w.folder_name || w.name || '未命名存档';
           const wSub = [w.size_mb ? `${Number(w.size_mb).toFixed(1)} MB` : '', w.modified_label || w.last_played_str || ''].filter(Boolean).join(' · ');
-          return `<div class="inset-card row-between" style="padding:8px 11px">
+          return `<div class="inset-card row-between" style="padding:8px 11px;gap:6px">
             <div class="flex-1 truncate"><div class="truncate" style="font-weight:600;font-size:13px">${esc(wName)}</div><div class="truncate" style="font-size:11px;color:var(--t3)">${esc(wSub || '本地世界存档')}</div></div>
-            <button class="btn-ghost btn-sm" data-act="open-path" data-path="${esc(w.path)}">打开</button>
+            <div class="row" style="gap:4px">
+              <button class="btn-primary btn-sm" style="min-height:26px;padding:0 9px;font-size:11px;border-radius:999px" data-act="launch-world" data-val="${esc(wName)}" title="QuickPlay 直进存档">${icon('play', 10)} 直进</button>
+              <button class="btn-ghost btn-sm" data-act="open-path" data-path="${esc(w.path)}">打开</button>
+            </div>
           </div>`;
         }).join('')
           : `<div class="inset-card" style="padding:14px;font-size:12.5px;color:var(--t3)">暂无最近游玩的世界，启动游戏进入存档后自动显示。</div>`}
@@ -1026,6 +1029,7 @@ export function renderDownload(S) {
     <div class="page-header-row">
       <div><div class="page-h1">实例库</div><div class="page-sub">管理已安装的游戏版本，或创建并安装新的实例与加载器</div></div>
       <div class="row" style="flex-wrap:wrap">
+        <button class="btn-ghost" data-act="open-importer-modal" title="从 Prism / MultiMC / Modrinth App 或自定义目录一键迁移存档与 Mod">${icon('upload', 14)} 迁移导入</button>
         <button class="btn-ghost" data-act="open-share-modal" title="一键导出或导入好友的紧凑 Mod 分享码">${icon('share2', 14)} Mod 分享码</button>
         <button class="btn-ghost" data-act="nav" data-page="downloads">${icon('download', 14)} 下载进度</button>
         <button class="btn-ghost" data-act="refresh-local">${icon('refresh', 14)} 刷新</button>

@@ -159,7 +159,7 @@ pub struct ProjectVersion {
 
 pub fn build_http_client() -> Client {
     Client::builder()
-        .user_agent("TsuruLauncher-Rust/1.2.0 (+https://github.com/linyizhiyao/TsuruLauncher-Rust)")
+        .user_agent("TsuruLauncher-Rust/2.0.0 (+https://github.com/linyizhiyao/TsuruLauncher-Rust)")
         .connect_timeout(Duration::from_secs(8))
         .timeout(Duration::from_secs(20))
         .build()
@@ -169,7 +169,7 @@ pub fn build_http_client() -> Client {
 /// Long-running download client (connect + read timeout, no short total cap for large JARs/modpacks!).
 pub fn build_download_client() -> Client {
     Client::builder()
-        .user_agent("TsuruLauncher-Rust/1.2.0 (+https://github.com/linyizhiyao/TsuruLauncher-Rust)")
+        .user_agent("TsuruLauncher-Rust/2.0.0 (+https://github.com/linyizhiyao/TsuruLauncher-Rust)")
         .connect_timeout(Duration::from_secs(15))
         .read_timeout(Duration::from_secs(45))
         .build()
@@ -802,7 +802,16 @@ pub async fn install_latest_file(
     let mut file_info: Option<VersionFile> = None;
     let mut last_err = String::new();
 
+    let valid_slug_id = |s: &str| -> bool {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    };
+
     if let Some(ver_id) = project_or_ver_id.strip_prefix("ver:") {
+        if !valid_slug_id(ver_id) {
+            return Err("无效的 Modrinth 版本 ID".into());
+        }
         for (base, _) in &endpoints {
             let url = format!("{}/version/{}", base, ver_id);
             match client.get(&url).send().await {
@@ -817,14 +826,18 @@ pub async fn install_latest_file(
             }
         }
     } else {
+        if !valid_slug_id(project_or_ver_id) {
+            return Err("无效的 Modrinth 项目 ID".into());
+        }
         let mut params: Vec<(&str, String)> = vec![("include_changelog", "false".to_string())];
         let l_clean = loader.trim().to_ascii_lowercase();
         let mut has_filter = false;
-        if matches!(l_clean.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
+        // Only apply Mod loader filter for Mods (Shaders / ResourcePacks / Datapacks use different loaders on Modrinth!)
+        if kind == ProjectKind::Mod && matches!(l_clean.as_str(), "fabric" | "forge" | "neoforge" | "quilt") {
             params.push(("loaders", format!(r#"["{}"]"#, l_clean)));
             has_filter = true;
         }
-        if !mc_version.trim().is_empty() {
+        if !mc_version.trim().is_empty() && kind != ProjectKind::Shader {
             params.push(("game_versions", format!(r#"["{}"]"#, mc_version.trim())));
             has_filter = true;
         }
@@ -840,6 +853,8 @@ pub async fn install_latest_file(
                                 file_info = v.files.iter().find(|f| f.primary).cloned().or_else(|| v.files.into_iter().next());
                                 break;
                             }
+                            last_err = format!("当前 {} {} 暂无兼容版本", loader, mc_version);
+                            break;
                         }
                     }
                     Ok(r) => last_err = format!("HTTP {}", r.status().as_u16()),
@@ -848,9 +863,10 @@ pub async fn install_latest_file(
             }
         }
 
-        // Unfiltered fallback: fetch `/project/{id}` -> batch latest 5 IDs via `/versions?ids=...`
-        // (avoids MCIM's 40s timeout on mega-projects like Fabric API / Sodium!).
-        if file_info.is_none() {
+        // Unfiltered fallback: NEVER download an incompatible Mod JAR when strict loader/MC filters returned empty!
+        // Only fall back for non-Mod assets (e.g. Shaders/ResourcePacks) or when no filter was specified.
+        let allow_unfiltered = kind != ProjectKind::Mod || !has_filter;
+        if file_info.is_none() && allow_unfiltered {
             'batch: for (base, _) in &endpoints {
                 let p_url = format!("{}/project/{}", base, project_or_ver_id);
                 let Ok(pr) = client.get(&p_url).send().await else { continue };

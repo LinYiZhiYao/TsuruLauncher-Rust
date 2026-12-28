@@ -5,12 +5,12 @@
 ;    "C:\Users\<你>\AppData\Local\Programs\Inno Setup 6\ISCC.exe" setup\Tsuru-Rust.iss
 ;
 ;  前置：将编译产物 tsuru-launcher.exe (重命名为 TsuruLauncher.exe)、
-;  WebView2Loader.dll 与 LICENSE 放入 release-dist\Tsuru-Rust-v1.2.0\
+;  WebView2Loader.dll 与 LICENSE 放入 release-dist\Tsuru-Rust-v2.0.0\
 ; ═══════════════════════════════════════════════════════════════
 
 #define MyAppName "Tsuru Launcher (Rust)"
 #ifndef MyAppVersion
-  #define MyAppVersion "1.2.0"
+  #define MyAppVersion "2.0.0"
 #endif
 #define MyAppPublisher "Tsuru"
 #define MyAppURL "https://github.com/LinYiZhiYao/TsuruLauncher-Rust"

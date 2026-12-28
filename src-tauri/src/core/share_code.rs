@@ -74,10 +74,15 @@ pub fn decode_share_code(code: &str) -> Result<InstanceSharePayload, String> {
     let comp = URL_SAFE_NO_PAD
         .decode(b64)
         .map_err(|_| "分享码 Base64 解码失败，请确认复制完整".to_string())?;
-    let mut dec = DeflateDecoder::new(&comp[..]);
+    let dec = DeflateDecoder::new(&comp[..]);
+    const MAX_DECODED: u64 = 512 * 1024;
     let mut out = Vec::new();
-    dec.read_to_end(&mut out)
+    dec.take(MAX_DECODED + 1)
+        .read_to_end(&mut out)
         .map_err(|_| "分享码解压失败，内容可能已损坏或截断".to_string())?;
+    if out.len() as u64 > MAX_DECODED {
+        return Err("分享码体积超过安全上限 (512 KB)，已拒绝解析".into());
+    }
     let payload: InstanceSharePayload =
         serde_json::from_slice(&out).map_err(|_| "分享码 JSON 格式无效".to_string())?;
     Ok(payload)
@@ -329,22 +334,11 @@ pub fn list_starter_recipes(loader: &str, game_dir: &Path) -> Vec<StarterRecipeB
             mk("P7dR8mSH", "fabric-api", "Fabric API", "Fabric 生态必需前置", "mod"),
             mk("GcWjdA9I", "malilib", "MaLiLib", "生电三件套共同前置库", "mod"),
             mk("bEpr0Arc", "litematica", "Litematica 投影", "红石机器蓝图投影与材料清单", "mod"),
-            mk("TQTTVgYE", "minihud", "MiniHUD", "坐标/TPS/刷怪球/区块边界实时 HUD", "mod"),
+            mk("UMxybHE8", "minihud", "MiniHUD", "坐标/TPS/刷怪球/区块边界实时 HUD", "mod"),
             mk("t5wuYk45", "tweakeroo", "Tweakeroo", "灵魂出窍、精准放置与百项建筑辅助", "mod"),
             mk("TQTTVgYE", "carpet", "Carpet Mod", "生电必备假人/tick 调速与红石分析", "mod"),
         ]
     };
-    // Fix Carpet Mod project_id (real Modrinth ID: tqQpq1VN -> carpet)
-    let technical_items: Vec<RecipeModItem> = technical_items
-        .into_iter()
-        .map(|mut item| {
-            if item.mod_id == "carpet" {
-                item.project_id = "TQTTVgYE".into(); // overridden cleanly below
-                item.project_id = "tqQpq1VN".into();
-            }
-            item
-        })
-        .collect();
 
     let qol_items = if is_forge {
         vec![

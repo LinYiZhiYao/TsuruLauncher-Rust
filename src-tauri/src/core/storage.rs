@@ -174,17 +174,15 @@ fn clean_log_dir(dir: &Path) -> (u64, usize) {
     }
     let mut freed = 0u64;
     let mut removed = 0usize;
-    if let Ok(rd) = fs::read_dir(dir) {
-        for entry in rd.flatten() {
-            let p = entry.path();
-            if !p.is_file() {
-                continue;
-            }
-            let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
-            if fs::remove_file(&p).is_ok() {
-                freed = freed.saturating_add(len);
-                removed += 1;
-            }
+    for entry in WalkDir::new(dir).max_depth(8).into_iter().flatten() {
+        if !entry.file_type().is_file() {
+            continue;
+        }
+        let p = entry.path();
+        let len = entry.metadata().map(|m| m.len()).unwrap_or(0);
+        if fs::remove_file(p).is_ok() {
+            freed = freed.saturating_add(len);
+            removed += 1;
         }
     }
     (freed, removed)

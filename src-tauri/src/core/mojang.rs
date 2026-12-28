@@ -45,7 +45,7 @@ struct ManifestRoot {
 /// Fetches Mojang Version Manifest v2 with concurrent BMCLAPI ↔ Official racing + local disk cache fallback.
 pub async fn fetch_version_manifest(prefer_mirror: bool) -> Result<Vec<ManifestVersion>, String> {
     let client = reqwest::Client::builder()
-        .user_agent("TsuruLauncher/1.2.0 (Rust; Tauri v2)")
+        .user_agent("TsuruLauncher/2.0.0 (Rust; Tauri v2)")
         .connect_timeout(std::time::Duration::from_secs(5))
         .timeout(std::time::Duration::from_secs(9))
         .build()

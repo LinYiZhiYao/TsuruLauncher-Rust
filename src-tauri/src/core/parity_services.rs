@@ -180,7 +180,7 @@ pub async fn download_adoptium_java(major: u32) -> Result<PathBuf, String> {
         major
     );
     let client = reqwest::Client::builder()
-        .user_agent("TsuruLauncher-Rust/1.2.0")
+        .user_agent("TsuruLauncher-Rust/2.0.0")
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .unwrap_or_else(|_| build_http_client());

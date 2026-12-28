@@ -234,9 +234,12 @@ pub fn load_latest_crash_report(game_dir: &Path) -> Result<LatestCrashFile, Stri
 
     let raw_bytes = fs::read(&chosen.1).map_err(|e| format!("读取崩溃文件失败: {}", e))?;
     let text = String::from_utf8_lossy(&raw_bytes).to_string();
-    // Keep at most the last 32KB if latest.log is huge
+    // Keep at most the last 32KB if latest.log is huge (safe on UTF-8 char boundaries!)
     let trimmed = if text.len() > 32_768 {
-        let start = text.len() - 32_768;
+        let mut start = text.len() - 32_768;
+        while start < text.len() && !text.is_char_boundary(start) {
+            start += 1;
+        }
         let boundary = text[start..].find('\n').map(|o| start + o + 1).unwrap_or(start);
         text[boundary..].to_string()
     } else {
@@ -353,5 +356,19 @@ mod tests {
         assert!(prompt.contains("OutOfMemoryError"));
         assert!(prompt.contains("sodium 0.6.0"));
         assert!(prompt.contains("1.21.4-Fabric"));
+    }
+
+    #[test]
+    fn loads_large_utf8_crash_report_without_char_boundary_panic() {
+        let ts = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("tsuru_utf8_crash_{}", ts));
+        fs::create_dir_all(dir.join("crash-reports")).unwrap();
+        let line = "§c[错误] 中文模组加载失败测试行\n";
+        let big = line.repeat(2000); // >60KB multi-byte UTF-8
+        fs::write(dir.join("crash-reports").join("crash-big.txt"), &big).unwrap();
+        let loaded = load_latest_crash_report(&dir).expect("should slice safely on char boundary");
+        assert!(!loaded.content.is_empty());
+        assert!(loaded.content.len() <= 33_000);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

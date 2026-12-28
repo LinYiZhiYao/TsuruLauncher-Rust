@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Mutex;
+
+static SESSIONS_IO_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PlaySession {
@@ -88,6 +91,7 @@ pub fn record_play_session(
     exit_code: i32,
     peak_ram_mb: u64,
 ) {
+    let _guard = SESSIONS_IO_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut list = load_sessions();
     let dt = chrono::DateTime::from_timestamp(started_unix, 0)
         .map(|d| d.with_timezone(&Local))
@@ -108,7 +112,11 @@ pub fn record_play_session(
         list.drain(0..drop_n);
     }
     if let Ok(json) = serde_json::to_string_pretty(&list) {
-        let _ = fs::write(sessions_path(), json);
+        let target = sessions_path();
+        let tmp = target.with_extension("json.tmp");
+        if fs::write(&tmp, &json).is_ok() {
+            let _ = fs::rename(&tmp, &target).or_else(|_| fs::write(&target, &json));
+        }
     }
 }
 
@@ -355,12 +363,13 @@ pub fn build_telemetry_report(
 
     let unlocked_achievements = achievements.iter().filter(|a| a.unlocked).count();
     let total_achievements = achievements.len();
+    let recorded_sessions = sessions.len();
     let recent_sessions: Vec<PlaySession> = sessions.into_iter().rev().take(12).collect();
 
     TelemetryReport {
         total_play_seconds: total_play,
         total_launches,
-        recorded_sessions: recent_sessions.len(),
+        recorded_sessions,
         crash_count,
         longest_session_secs,
         peak_ram_mb,

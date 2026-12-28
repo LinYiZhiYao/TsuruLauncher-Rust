@@ -147,8 +147,8 @@ pub fn load_game_options(game_dir: &Path) -> GameOptionsDto {
         }
         if let Some(v) = kv.get("entityShadows") { dto.entity_shadows = v == "true"; }
         if let Some(v) = kv.get("bobView") { dto.bob_view = v == "true"; }
-        if let Some(v) = kv.get("gamma").and_then(|s| s.parse::<f32>().ok()) { dto.gamma = v.clamp(0.0, 10.0); }
-        if let Some(v) = kv.get("fov").and_then(|s| s.parse::<f32>().ok()) {
+        if let Some(v) = kv.get("gamma").and_then(|s| s.parse::<f32>().ok()).filter(|x| x.is_finite()) { dto.gamma = v.clamp(0.0, 10.0); }
+        if let Some(v) = kv.get("fov").and_then(|s| s.parse::<f32>().ok()).filter(|x| x.is_finite()) {
             let deg = (70.0 + v * 40.0).round().clamp(30.0, 110.0) as u32;
             dto.fov_degrees = deg;
         }
@@ -254,6 +254,9 @@ pub fn save_game_options(game_dir: &Path, dto: &GameOptionsDto, write_sodium: bo
             .unwrap()
             .entry("performance")
             .or_insert_with(|| json!({}));
+        if !perf.is_object() {
+            *perf = json!({});
+        }
         if let Some(map) = perf.as_object_mut() {
             map.insert("chunk_builder_threads".into(), json!(dto.sodium_chunk_threads));
             map.insert("always_defer_chunk_updates".into(), json!(dto.sodium_always_defer_chunk));

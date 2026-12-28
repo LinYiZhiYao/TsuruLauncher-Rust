@@ -544,8 +544,8 @@ pub async fn fetch_skin_by_username(username: &str) -> Result<(String, bool), St
             }
         }
     }
-    if uuid.is_empty() {
-        return Err(format!("未找到正版玩家「{}」，请检查拼写或稍后重试", uname));
+    if uuid.len() != 32 || !uuid.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!("未找到正版玩家「{}」或 UUID 无效，请检查拼写或稍后重试", uname));
     }
 
     // Step 2: Fetch signed texture profile from Mojang sessionserver
@@ -597,12 +597,27 @@ pub async fn fetch_skin_by_username(username: &str) -> Result<(String, bool), St
         return Err(format!("下载皮肤 PNG 返回 HTTP {}", png_resp.status().as_u16()));
     }
     let png_bytes = png_resp.bytes().await.map_err(|e| e.to_string())?;
-    image::load_from_memory(&png_bytes).map_err(|_| "下载到的皮肤文件不是有效 PNG 图片".to_string())?;
+    if png_bytes.len() > 2 * 1024 * 1024 {
+        return Err("皮肤文件超过 2 MB 大小上限".into());
+    }
+    let decoded = image::load_from_memory(&png_bytes).map_err(|_| "下载到的皮肤文件不是有效 PNG 图片".to_string())?;
+    let (w, h) = (decoded.width(), decoded.height());
+    if !matches!((w, h), (64, 64) | (64, 32) | (128, 128)) {
+        return Err(format!("皮肤尺寸 {}×{} 不符合 Minecraft 标准 (64×64 / 64×32 / 128×128)", w, h));
+    }
 
     let root = skins_root_dir();
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let out_path = root.join(format!("{}.png", safe_filename_part(&canonical_name)));
+    let base = safe_filename_part(&canonical_name);
+    let mut final_stem = base.clone();
+    let mut out_path = root.join(format!("{}.png", final_stem));
+    let mut idx = 2u32;
+    while out_path.exists() {
+        final_stem = format!("{}_{}", base, idx);
+        out_path = root.join(format!("{}.png", final_stem));
+        idx += 1;
+    }
     std::fs::write(&out_path, &png_bytes).map_err(|e| format!("保存皮肤文件失败: {}", e))?;
 
-    Ok((canonical_name, is_slim))
+    Ok((final_stem, is_slim))
 }
