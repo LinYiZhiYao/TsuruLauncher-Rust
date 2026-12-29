@@ -1127,7 +1127,7 @@ export function renderDownloadManager(S) {
   return `<div style="display:grid;grid-template-columns:236px 1fr;gap:16px;padding:18px 22px;height:100%;overflow:hidden">
     <aside class="glass-card col" style="padding:18px 16px;gap:11px;height:100%;overflow-y:auto">
       <div style="font-size:17px;font-weight:700;padding-left:2px">下载概览</div>
-      <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">当前进度</div><div class="kpi-val mono" style="font-size:21px">${avgPct} %</div></div>
+      <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">当前进度</div><div class="kpi-val mono" id="dl-avg-pct" style="font-size:21px">${avgPct} %</div></div>
       <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">传输状态</div><div class="kpi-val" style="font-size:16px;color:var(--accent)">${active.length ? '多路并行拉取中' : '空闲就绪'}</div></div>
       <div class="inset-card" style="padding:12px 14px"><div class="kpi-label">进行中 / 失败</div><div class="kpi-val mono" style="font-size:20px">${active.length} <span style="font-size:13px;color:var(--t3)">/ ${failed.length}</span></div></div>
       <div class="flex-1"></div>
@@ -1155,16 +1155,17 @@ export function renderDownloadManager(S) {
 
       ${S.downloadTasks.length
         ? `<div class="col" style="gap:10px" data-stagger-host>${S.downloadTasks.map((t) => `
-          <div class="glass-card specular-card col" style="padding:15px 18px;gap:8px">
+          <div class="glass-card specular-card col" data-dl-card="${t.id}" style="padding:15px 18px;gap:8px">
             <div class="row-between">
               <div class="flex-1 truncate"><div class="truncate" style="font-weight:700;font-size:14px">${esc(t.title)}</div><div class="truncate" style="font-size:11.5px;color:var(--t3)">${esc(t.subtitle)}</div></div>
               <div class="row" style="gap:6px">
-                ${t.speedLabel && !t.done ? `<span class="badge-info mono" style="font-size:10.5px">${esc(t.speedLabel)}</span>` : ''}
+                <span id="dl-speed-${t.id}" class="badge-info mono" style="font-size:10.5px;${t.speedLabel && !t.done ? '' : 'display:none'}">${esc(t.speedLabel || '')}</span>
+                <span id="dl-pct-${t.id}" class="mono" style="font-size:11.5px;font-weight:700;color:var(--accent);${!t.done ? '' : 'display:none'}">${Math.round((t.progress || 0) * 100)}%</span>
                 <span class="${t.failed ? 'badge-warn' : t.done ? 'badge-accent' : 'badge-neutral'}">${esc(t.statusLabel)}</span>
               </div>
             </div>
-            <div class="splash-track" style="width:100%"><div class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%;${t.failed ? 'background:var(--danger)' : ''}"></div></div>
-            <div class="truncate" style="font-size:11.5px;color:${t.failed ? 'var(--danger)' : 'var(--t3)'}" title="${esc(t.detail)}">${esc(t.detail)}</div>
+            <div class="splash-track" style="width:100%"><div id="dl-fill-${t.id}" class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%;${t.failed ? 'background:var(--danger)' : ''}"></div></div>
+            <div id="dl-detail-${t.id}" class="truncate" style="font-size:11.5px;color:${t.failed ? 'var(--danger)' : 'var(--t3)'}" title="${esc(t.detail)}">${esc(t.detail)}</div>
           </div>`).join('')}</div>`
         : `<div class="glass-card specular-card col" style="margin:auto;padding:34px 42px;align-items:center;text-align:center;max-width:440px;gap:12px">
              <div class="hero-inst-icon" style="width:58px;height:58px">${icon('download', 26)}</div>

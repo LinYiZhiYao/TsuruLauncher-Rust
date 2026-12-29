@@ -695,6 +695,21 @@ export function renderVsTabBody(S) {
             <span style="font-size:12px;color:var(--t3)">一键下载 Adoptium JRE：</span>
             ${[8, 17, 21, 25].map((m) => `<button class="btn-ghost btn-sm" data-act="install-adoptium" data-val="${m}" ${S.adoptiumInstalling ? 'disabled' : ''}>${S.adoptiumInstalling === m ? `下载 JRE ${m}...` : `JRE ${m}`}</button>`).join('')}
           </div>
+          ${(() => {
+            const jt = S.adoptiumInstalling && S.downloadTasks.find((t) => t.id === S.adoptiumDlId && !t.done);
+            if (!jt) return '';
+            const pct = Math.round((jt.progress || 0) * 100);
+            return `<div class="inset-card col" style="padding:10px 13px;gap:6px">
+              <div class="row-between" style="font-size:11.5px;gap:8px">
+                <span id="java-dl-stage" class="truncate" style="color:var(--t2)">${esc(jt.detail || `正在下载 Adoptium JRE ${S.adoptiumInstalling}...`)}</span>
+                <div class="row" style="gap:7px;flex-shrink:0">
+                  <span id="java-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${pct}%</span>
+                  <button class="btn-ghost btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="nav" data-page="downloads">查看下载进度 →</button>
+                </div>
+              </div>
+              <div class="update-prog-track"><div id="java-dl-fill" class="update-prog-fill" style="width:${pct}%"></div></div>
+            </div>`;
+          })()}
         </div>
 
         <div class="settings-row col" style="align-items:stretch;gap:10px">

@@ -30,7 +30,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 | **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
 | **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~5.4 MB**（复用系统 WebView2） |
 | **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
-| **最新版本** | `v1.2.0` | **`v2.0.1`（Rust 旗舰稳定版）** |
+| **最新版本** | `v1.2.0` | **`v2.0.2`（Rust 旗舰稳定版）** |
 | **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
 
 ---
@@ -134,8 +134,8 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 | 文件 | 说明 |
 |------|------|
-| `Tsuru-Launcher-Rust-Setup-v2.0.1.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
-| `Tsuru-Rust-v2.0.1.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
+| `Tsuru-Launcher-Rust-Setup-v2.0.2.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
+| `Tsuru-Rust-v2.0.2.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
 | `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
 
 **运行要求**：Windows 10 / 11（64 位），系统自带 Microsoft Edge WebView2 运行时（Windows 11 已预装；Windows 10 若缺失可从 [Microsoft 官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。
@@ -200,6 +200,11 @@ TsuruLauncher-Rust/
 ```
 
 ## 版本历史
+
+### v2.0.2 — Adoptium JRE 实时下载进度队列 + 清华 TUNA 国内高速镜像
+
+- **JRE 下载全面接入「下载进度」队列 + 实时进度条**：在设置、版本设置或启动预检点击下载 JRE 8 / 17 / 21 / 25 后，立即加入「下载进度」队列并点亮顶栏「下载中」胶囊；流式实时推送已下载 MB / 总 MB、`KB/s` / `MB/s` 网速、精确百分比与 ZIP 解压进度（支持 60fps 原地 DOM 刷新零闪烁、失败重试，按钮下方同步展示内联进度条与「查看下载进度 →」直达按钮）。
+- **清华 TUNA 国内高速镜像优先**：Adoptium JRE 下载自动优先走 `mirrors.tuna.tsinghua.edu.cn/Adoptium`（国内满速几秒下完），失败时自动回退至 `gh-proxy` 与 Adoptium 官方源；**27 项 Rust 单元测试 0 警告通过**。
 
 ### v2.0.1 — 启动卡死根治 + Java 25 兼容引擎 + 缺失依赖库自动补全热修
 

@@ -173,19 +173,80 @@ pub async fn test_yggdrasil_server(raw_url: &str) -> Result<String, String> {
     Ok(format!("连接成功！服务器：{}", name))
 }
 
+#[derive(Debug, Clone)]
+pub struct JavaDlProgress {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_kbps: f64,
+    pub percent: f64,
+}
+
+fn parse_tuna_latest_jre_zip(html: &str) -> Option<String> {
+    let mut found: Vec<String> = Vec::new();
+    let mut rest = html;
+    while let Some(idx) = rest.find("href=\"") {
+        rest = &rest[idx + 6..];
+        let Some(end) = rest.find('"') else { break };
+        let href = &rest[..end];
+        let low = href.to_ascii_lowercase();
+        if low.ends_with(".zip") && low.contains("hotspot") && !href.contains("..") && !href.contains('/') {
+            found.push(href.to_string());
+        }
+        rest = &rest[end + 1..];
+    }
+    found.sort();
+    found.pop()
+}
+
 /// Downloads and extracts Adoptium Temurin OpenJDK JRE (8 / 17 / 21 / 25) into `%APPDATA%\TsuruLauncher\runtime\jre-<major>`
-/// with GitHub CN proxy fallback so Adoptium downloads never hang in China!
-pub async fn download_adoptium_java(major: u32) -> Result<PathBuf, String> {
+/// with Tsinghua TUNA CN mirror priority + Adoptium/gh-proxy failover and byte-level streaming + unzip progress!
+pub async fn download_adoptium_java_streamed<F>(
+    major: u32,
+    prefer_mirror: bool,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: Fn(JavaDlProgress) + Send + Sync + 'static,
+{
+    let cb = std::sync::Arc::new(on_progress);
+    cb(JavaDlProgress {
+        stage: format!("正在解析 Adoptium JRE {} 最快镜像源...", major),
+        downloaded_bytes: 0,
+        total_bytes: 0,
+        speed_kbps: 0.0,
+        percent: 2.0,
+    });
+
     let api_client = build_http_client();
     let dl_client = reqwest::Client::builder()
-        .user_agent("TsuruLauncher-Rust/2.0.0")
+        .user_agent("TsuruLauncher-Rust/2.0.2")
         .connect_timeout(std::time::Duration::from_secs(12))
         .timeout(std::time::Duration::from_secs(300))
         .build()
         .unwrap_or_else(|_| build_download_client());
 
-    // Resolve direct package URL via Adoptium metadata API so we can also offer gh-proxy CN mirrors
-    let mut candidate_urls: Vec<String> = Vec::new();
+    // Build candidate list: (label, url)
+    let mut candidates: Vec<(String, String)> = Vec::new();
+
+    // 1. Tsinghua TUNA mirror (gigabit speed in China!)
+    if prefer_mirror {
+        let tuna_dir = format!(
+            "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/{}/jre/x64/windows/",
+            major
+        );
+        if let Ok(resp) = api_client.get(&tuna_dir).send().await {
+            if resp.status().is_success() {
+                if let Ok(html) = resp.text().await {
+                    if let Some(zip_name) = parse_tuna_latest_jre_zip(&html) {
+                        candidates.push(("清华 TUNA 镜像".into(), format!("{}{}", tuna_dir, zip_name)));
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Adoptium official metadata API (+ gh-proxy CN fallback)
     let meta_url = format!(
         "https://api.adoptium.net/v3/assets/latest/{}/hotspot?architecture=x64&image_type=jre&os=windows",
         major
@@ -200,60 +261,137 @@ pub async fn download_adoptium_java(major: u32) -> Result<PathBuf, String> {
                     .and_then(|p| p.get("link"))
                     .and_then(|s| s.as_str())
                 {
-                    candidate_urls.push(link.to_string());
-                    if link.contains("github.com/") {
-                        candidate_urls.push(format!("https://gh-proxy.com/{}", link));
-                        candidate_urls.push(format!("https://mirror.ghproxy.com/{}", link));
+                    if prefer_mirror && link.contains("github.com/") {
+                        candidates.push(("gh-proxy 加速镜像".into(), format!("https://gh-proxy.com/{}", link)));
                     }
+                    candidates.push(("Adoptium 官方源".into(), link.to_string()));
                 }
             }
         }
     }
-    candidate_urls.push(format!(
-        "https://api.adoptium.net/v3/binary/latest/{}/ga/windows/x64/jre/hotspot/normal/eclipse",
-        major
+    candidates.push((
+        "Adoptium 官方直链".into(),
+        format!(
+            "https://api.adoptium.net/v3/binary/latest/{}/ga/windows/x64/jre/hotspot/normal/eclipse",
+            major
+        ),
     ));
 
     let mut bytes_opt: Option<Vec<u8>> = None;
     let mut last_err = String::new();
-    for url in &candidate_urls {
+    for (src_label, url) in &candidates {
+        cb(JavaDlProgress {
+            stage: format!("正在从 {} 下载 JRE {}...", src_label, major),
+            downloaded_bytes: 0,
+            total_bytes: 0,
+            speed_kbps: 0.0,
+            percent: 5.0,
+        });
         match dl_client.get(url).send().await {
-            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
-                Ok(b) if b.len() > 5_000_000 => {
-                    bytes_opt = Some(b.to_vec());
-                    break;
+            Ok(mut resp) if resp.status().is_success() => {
+                let total = resp.content_length().unwrap_or(0);
+                let mut data = Vec::with_capacity(total.min(96 * 1024 * 1024) as usize);
+                let start = std::time::Instant::now();
+                let mut last_emit = std::time::Instant::now();
+                let mut ok = true;
+                loop {
+                    match resp.chunk().await {
+                        Ok(Some(chunk)) => {
+                            data.extend_from_slice(&chunk);
+                            if data.len() > 256 * 1024 * 1024 {
+                                ok = false;
+                                last_err = "安装包体积超出安全上限".into();
+                                break;
+                            }
+                            if last_emit.elapsed() >= std::time::Duration::from_millis(100) {
+                                last_emit = std::time::Instant::now();
+                                let elapsed = start.elapsed().as_secs_f64().max(0.05);
+                                let speed_kbps = (data.len() as f64 / 1024.0) / elapsed;
+                                let pct = if total > 0 {
+                                    5.0 + (data.len() as f64 / total as f64) * 81.0
+                                } else {
+                                    (5.0 + (data.len() as f64 / (50.0 * 1024.0 * 1024.0)) * 75.0).min(82.0)
+                                };
+                                cb(JavaDlProgress {
+                                    stage: format!("正从 {} 下载 JRE {}...", src_label, major),
+                                    downloaded_bytes: data.len() as u64,
+                                    total_bytes: total,
+                                    speed_kbps,
+                                    percent: pct.min(86.0),
+                                });
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            ok = false;
+                            last_err = format!("流式下载中断: {}", e);
+                            break;
+                        }
+                    }
                 }
-                Ok(b) => last_err = format!("下载内容过小 ({} bytes)", b.len()),
-                Err(e) => last_err = e.to_string(),
-            },
+                let size_ok = total == 0 || data.len() as u64 == total;
+                if ok && size_ok && data.len() > 5_000_000 {
+                    let final_len = data.len() as u64;
+                    let elapsed = start.elapsed().as_secs_f64().max(0.05);
+                    cb(JavaDlProgress {
+                        stage: format!("下载完成，准备解压 JRE {}...", major),
+                        downloaded_bytes: final_len,
+                        total_bytes: total.max(final_len),
+                        speed_kbps: (final_len as f64 / 1024.0) / elapsed,
+                        percent: 87.0,
+                    });
+                    bytes_opt = Some(data);
+                    break;
+                } else if ok && !size_ok {
+                    last_err = format!("文件不完整 ({} / {} bytes)", data.len(), total);
+                } else if ok {
+                    last_err = format!("下载内容过小 ({} bytes)", data.len());
+                }
+            }
             Ok(resp) => last_err = format!("HTTP {}", resp.status().as_u16()),
             Err(e) => last_err = e.to_string(),
         }
     }
     let bytes = bytes_opt.ok_or_else(|| format!("下载 Adoptium JRE {} 失败: {}", major, last_err))?;
+    let total_zip_bytes = bytes.len() as u64;
 
     let runtime_root = tsuru_appdata_dir().join("runtime").join(format!("jre-{}", major));
+    let cb_unzip = std::sync::Arc::clone(&cb);
     tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("解压 JDK ZIP 失败: {}", e))?;
+        let entry_count = archive.len();
+        let total_entries = entry_count.max(1);
         let _ = fs::remove_dir_all(&runtime_root);
         fs::create_dir_all(&runtime_root).map_err(|e| e.to_string())?;
-        for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-            let name = entry.name().to_string();
-            if name.contains("..") {
-                continue;
+        for i in 0..entry_count {
+            {
+                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                let name = entry.name().to_string();
+                if name.contains("..") {
+                    continue;
+                }
+                let out_path = runtime_root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+                if entry.is_dir() {
+                    let _ = fs::create_dir_all(&out_path);
+                } else {
+                    if let Some(p) = out_path.parent() {
+                        let _ = fs::create_dir_all(p);
+                    }
+                    if let Ok(mut f) = fs::File::create(&out_path) {
+                        let _ = std::io::copy(&mut entry, &mut f);
+                    }
+                }
             }
-            let out_path = runtime_root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
-            if entry.is_dir() {
-                let _ = fs::create_dir_all(&out_path);
-            } else {
-                if let Some(p) = out_path.parent() {
-                    let _ = fs::create_dir_all(p);
-                }
-                if let Ok(mut f) = fs::File::create(&out_path) {
-                    let _ = std::io::copy(&mut entry, &mut f);
-                }
+            if i % 24 == 0 || i + 1 == entry_count {
+                let pct = 87.0 + ((i + 1) as f64 / total_entries as f64) * 12.0;
+                cb_unzip(JavaDlProgress {
+                    stage: format!("正在解压 Adoptium JRE {} ({}/{})...", major, i + 1, total_entries),
+                    downloaded_bytes: total_zip_bytes,
+                    total_bytes: total_zip_bytes,
+                    speed_kbps: 0.0,
+                    percent: pct.min(99.0),
+                });
             }
         }
         // Locate `bin/javaw.exe`
@@ -265,6 +403,13 @@ pub async fn download_adoptium_java(major: u32) -> Result<PathBuf, String> {
                     .map(|n| n.eq_ignore_ascii_case("javaw.exe"))
                     .unwrap_or(false)
             {
+                cb_unzip(JavaDlProgress {
+                    stage: format!("Adoptium JRE {} 安装完成", major),
+                    downloaded_bytes: total_zip_bytes,
+                    total_bytes: total_zip_bytes,
+                    speed_kbps: 0.0,
+                    percent: 100.0,
+                });
                 return Ok(entry.path().to_path_buf());
             }
         }
@@ -817,4 +962,24 @@ pub fn import_accounts_backup(in_path: &Path) -> Result<Vec<Account>, String> {
         acc.client_token = dpapi::unprotect_token(&acc.client_token);
     }
     Ok(list)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tuna_index_parser_picks_latest_hotspot_zip() {
+        let html = r#"
+            <a href="../">../</a>
+            <a href="OpenJDK25U-jre_x64_windows_hotspot_25.0.4_1.zip">old</a>
+            <a href="OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.zip.sha256.txt">sha</a>
+            <a href="OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.zip">new</a>
+            <a href="OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.msi">msi</a>
+        "#;
+        assert_eq!(
+            parse_tuna_latest_jre_zip(html).as_deref(),
+            Some("OpenJDK25U-jre_x64_windows_hotspot_25.0.5.1_2.zip")
+        );
+    }
 }

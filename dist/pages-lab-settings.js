@@ -1166,6 +1166,21 @@ export function renderSettings(S) {
           <div class="row" style="flex-wrap:wrap">
             ${[8, 17, 21, 25].map((m) => `<button class="btn-ghost" data-act="install-adoptium" data-val="${m}" ${S.adoptiumInstalling ? 'disabled' : ''}>${S.adoptiumInstalling === m ? `下载中 JRE ${m}...` : `下载 JRE ${m}`}</button>`).join('')}
           </div>
+          ${(() => {
+            const jt = S.adoptiumInstalling && S.downloadTasks.find((t) => t.id === S.adoptiumDlId && !t.done);
+            if (!jt) return '';
+            const pct = Math.round((jt.progress || 0) * 100);
+            return `<div class="inset-card col" style="padding:10px 13px;gap:6px">
+              <div class="row-between" style="font-size:11.5px;gap:8px">
+                <span id="java-dl-stage" class="truncate" style="color:var(--t2)">${esc(jt.detail || `正在下载 Adoptium JRE ${S.adoptiumInstalling}...`)}</span>
+                <div class="row" style="gap:7px;flex-shrink:0">
+                  <span id="java-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${pct}%</span>
+                  <button class="btn-ghost btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="nav" data-page="downloads">查看下载进度 →</button>
+                </div>
+              </div>
+              <div class="update-prog-track"><div id="java-dl-fill" class="update-prog-fill" style="width:${pct}%"></div></div>
+            </div>`;
+          })()}
         </div>
       </div>
     </div>
@@ -1234,7 +1249,7 @@ export function renderSettings(S) {
         <div class="settings-row col" style="align-items:stretch;gap:10px">
           <div class="row-between" style="flex-wrap:wrap;gap:8px">
             <div>
-              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.1（Rust + Tauri v2）</div>
+              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.2（Rust + Tauri v2）</div>
               <div style="font-size:12px;color:var(--t3)">${S.updateResult ? (S.updateResult.is_newer ? `发现新版本 ${esc(S.updateResult.latest_tag)}${S.updateResult.asset_size_bytes ? ` · ${(S.updateResult.asset_size_bytes / (1024 * 1024)).toFixed(2)} MB` : ''}` : `已是最新版本 (${esc(S.updateResult.latest_tag)})`) : '通过 GitHub Releases SemVer 检测更新，支持 SHA-256 校验一键热更'}</div>
             </div>
             <div class="row" style="flex-wrap:wrap">

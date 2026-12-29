@@ -585,7 +585,7 @@ pub fn clear_disk_cache() -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
-    loader::check_github_update("v2.0.1").await
+    loader::check_github_update("v2.0.2").await
 }
 
 #[tauri::command]
@@ -1153,6 +1153,8 @@ pub struct DlProgressPayload {
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub speed_kbps: f64,
+    pub stage: Option<String>,
+    pub percent: Option<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1189,6 +1191,8 @@ pub async fn install_resource_file(
                     downloaded_bytes,
                     total_bytes,
                     speed_kbps,
+                    stage: None,
+                    percent: None,
                 },
             );
         }
@@ -1512,10 +1516,28 @@ pub async fn check_and_update_mods_cmd(
 #[tauri::command]
 pub async fn install_adoptium_java_cmd(
     major: u32,
+    dl_id: Option<u32>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
-    let path = parity_services::download_adoptium_java(major).await?;
+    let prefer_mirror = state.cfg.lock().unwrap().download_source != "official";
+    let app_emit = app.clone();
+    let path = parity_services::download_adoptium_java_streamed(major, prefer_mirror, move |prog| {
+        if let Some(id) = dl_id {
+            let _ = app_emit.emit(
+                "dl-progress",
+                DlProgressPayload {
+                    dl_id: id,
+                    downloaded_bytes: prog.downloaded_bytes,
+                    total_bytes: prog.total_bytes,
+                    speed_kbps: prog.speed_kbps,
+                    stage: Some(prog.stage),
+                    percent: Some(prog.percent),
+                },
+            );
+        }
+    })
+    .await?;
     java::invalidate_java_cache();
     let s = path.to_string_lossy().to_string();
     let updated_cfg = {

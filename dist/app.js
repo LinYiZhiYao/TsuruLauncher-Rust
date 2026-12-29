@@ -90,7 +90,7 @@ const S = {
 
   accountDropdownOpen: false,
   notifOpen: false,
-  notifications: ['Tsuru Launcher v2.0.1 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
+  notifications: ['Tsuru Launcher v2.0.2 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
   unreadNotifs: true,
   paletteOpen: false,
   paletteQuery: '',
@@ -127,6 +127,7 @@ const S = {
   vsSelectorFilter: 'all',
   modUpdating: false,
   adoptiumInstalling: null,
+  adoptiumDlId: null,
 
   // Server Ping & Multi-Server Monitor
   serverStatus: null,
@@ -484,7 +485,7 @@ function renderTopbar() {
     <div class="brand-group" data-tauri-drag-region>
       <span style="color:var(--accent);display:flex">${icon('logo', 19)}</span>
       <span class="brand-name">Tsuru Launcher</span>
-      <span class="badge-accent">v2.0.1</span>
+      <span class="badge-accent">v2.0.2</span>
       <div class="history-pill">
         <button class="chrome-btn ${canBack ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-back" title="后退 (Alt+←)">${icon('arrowLeft', 13)}</button>
         <button class="chrome-btn ${canFwd ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-fwd" title="前进 (Alt+→)">${icon('arrowRight', 13)}</button>
@@ -3277,6 +3278,7 @@ document.addEventListener('click', async (ev) => {
       for (const f of failed) {
         if (f.retryType === 'mod') runModDownloadTask(f.retryPayload);
         else if (f.retryType === 'instance') runInstanceInstallTask(f.retryPayload);
+        else if (f.retryType === 'java') runAdoptiumInstallTask(f.retryPayload.major);
       }
       break;
     }
@@ -3991,27 +3993,9 @@ document.addEventListener('click', async (ev) => {
       break;
     case 'flight-install-java': {
       const major = Number(val) || 21;
-      if (S.adoptiumInstalling) return;
-      S.adoptiumInstalling = major;
       const pend = S.flightPending;
       closeModal();
-      S.statusText = `正在下载 Adoptium JRE ${major}...`;
-      renderTopbar();
-      toast('info', `正在下载 Adoptium Temurin JRE ${major} (~45 MB)...`, '下载并解压完成后将自动就绪');
-      try {
-        const p = await invoke('install_adoptium_java_cmd', { major });
-        toast('success', `JRE ${major} 安装成功`, p);
-        await refreshLocal();
-        if (pend) {
-          const check = await invoke('pre_launch_flight_check_cmd', { instanceId: pend.id }).catch(() => null);
-          if (check?.can_launch_clean) {
-            launchById(pend.id, pend.quickPlayServer, pend.quickPlayWorld, true);
-          } else if (check) {
-            openModal({ type: 'flight-check', width: '560px', report: check });
-          }
-        }
-      } catch (e) { toast('error', `JRE ${major} 安装失败`, String(e)); }
-      finally { S.adoptiumInstalling = null; renderTopbar(); }
+      runAdoptiumInstallTask(major, pend);
       break;
     }
     case 'flight-disable-mod': {
@@ -4257,15 +4241,8 @@ document.addEventListener('click', async (ev) => {
     }
     case 'install-adoptium': {
       const major = Number(val);
-      S.adoptiumInstalling = major;
-      btn.disabled = true; btn.textContent = `下载 JRE ${major}...`;
-      toast('info', `正在下载 Adoptium Temurin JRE ${major}...`);
-      try {
-        const p = await invoke('install_adoptium_java_cmd', { major });
-        toast('success', `JRE ${major} 安装成功`, p);
-        await refreshLocal();
-      } catch (e) { toast('error', `JRE ${major} 下载失败`, String(e)); }
-      S.adoptiumInstalling = null; renderPage(false); break;
+      runAdoptiumInstallTask(major);
+      break;
     }
     case 'cycle-jvm-preset': {
       S.instProfile = S.instProfile || {};
@@ -4827,6 +4804,78 @@ async function runInstanceInstallTask(payload) {
   }
 }
 
+async function runAdoptiumInstallTask(major, pendingFlight = null) {
+  if (S.adoptiumInstalling) {
+    toast('info', `正在下载 JRE ${S.adoptiumInstalling}`, '点击顶栏「下载中」可查看实时进度');
+    return;
+  }
+  const dlId = S.nextDlId++;
+  S.adoptiumInstalling = major;
+  S.adoptiumDlId = dlId;
+  S.downloadTasks.unshift({
+    id: dlId,
+    title: `Adoptium Temurin JRE ${major}`,
+    subtitle: 'Windows x64 运行时 · 清华镜像优先 + 自动解压',
+    progress: 0.02,
+    statusLabel: '下载中',
+    detail: `正在解析 Adoptium JRE ${major} 最快镜像源...`,
+    speedLabel: '',
+    done: false,
+    failed: false,
+    retryType: 'java',
+    retryPayload: { major },
+  });
+  S.statusText = `正在下载 JRE ${major}...`;
+  renderTopbar();
+  if (S.page === 'downloads' || S.page === 'settings') renderPage(false);
+  else if (S.page === 'version-settings') {
+    const slot = document.getElementById('vs-content-slot');
+    if (slot) slot.innerHTML = renderVsTabBody(S);
+  }
+  toast('info', `已加入下载队列：Adoptium JRE ${major}`, '可在顶栏「下载中」或下载进度页查看实时速度与百分比');
+  try {
+    const javaPath = await invoke('install_adoptium_java_cmd', { major, dlId });
+    const t = S.downloadTasks.find((x) => x.id === dlId);
+    if (t) {
+      t.done = true;
+      t.progress = 1;
+      t.speedLabel = '';
+      t.statusLabel = '已完成';
+      t.detail = `已安装至 ${javaPath}`;
+    }
+    toast('success', `JRE ${major} 安装完成`, javaPath);
+    await refreshLocal();
+    if (pendingFlight) {
+      const check = await invoke('pre_launch_flight_check_cmd', { instanceId: pendingFlight.id }).catch(() => null);
+      if (check?.can_launch_clean) {
+        launchById(pendingFlight.id, pendingFlight.quickPlayServer, pendingFlight.quickPlayWorld, true);
+      } else if (check) {
+        openModal({ type: 'flight-check', width: '560px', report: check });
+      }
+    }
+  } catch (e) {
+    const t = S.downloadTasks.find((x) => x.id === dlId);
+    if (t) {
+      t.done = true;
+      t.failed = true;
+      t.speedLabel = '';
+      t.statusLabel = '失败';
+      t.detail = String(e);
+    }
+    toast('error', `JRE ${major} 下载失败`, String(e));
+  } finally {
+    S.adoptiumInstalling = null;
+    S.adoptiumDlId = null;
+    if (!S.runningPid && S.statusText.startsWith('正在下载 JRE')) S.statusText = '准备就绪';
+    renderTopbar();
+    if (S.page === 'downloads' || S.page === 'settings') renderPage(false);
+    else if (S.page === 'version-settings') {
+      const slot = document.getElementById('vs-content-slot');
+      if (slot) slot.innerHTML = renderVsTabBody(S);
+    }
+  }
+}
+
 function updateVsRamVisual(mb) {
   const numInp = document.getElementById('vs-ram-num-input');
   if (numInp && document.activeElement !== numInp) numInp.value = String(mb);
@@ -5293,15 +5342,58 @@ async function setupListeners() {
     if (!t) return;
     const tot = payload.total_bytes || 0;
     const got = payload.downloaded_bytes || 0;
-    if (tot > 0) t.progress = Math.max(0.04, Math.min(0.99, got / tot));
+    if (typeof payload.percent === 'number' && Number.isFinite(payload.percent)) {
+      t.progress = Math.max(0.02, Math.min(1, payload.percent / 100));
+    } else if (tot > 0) {
+      t.progress = Math.max(0.04, Math.min(0.99, got / tot));
+    }
     const mbGot = (got / (1024 * 1024)).toFixed(2);
     const mbTot = tot > 0 ? ` / ${(tot / (1024 * 1024)).toFixed(2)} MB` : '';
-    const spd = payload.speed_kbps >= 1024
-      ? `${(payload.speed_kbps / 1024).toFixed(2)} MB/s`
-      : `${Math.round(payload.speed_kbps || 0)} KB/s`;
+    const spd = payload.speed_kbps > 0
+      ? (payload.speed_kbps >= 1024
+        ? `${(payload.speed_kbps / 1024).toFixed(2)} MB/s`
+        : `${Math.round(payload.speed_kbps)} KB/s`)
+      : '';
     t.speedLabel = spd;
-    t.detail = `已下载 ${mbGot} MB${mbTot} · ${spd}`;
-    if (S.page === 'downloads') renderPage(false);
+    if (payload.stage) {
+      t.detail = got > 0 && spd
+        ? `${payload.stage} ${mbGot} MB${mbTot} · ${spd}`
+        : payload.stage;
+    } else {
+      t.detail = `已下载 ${mbGot} MB${mbTot}${spd ? ` · ${spd}` : ''}`;
+    }
+    const pct = Math.round((t.progress || 0) * 100);
+    // In-place 60fps DOM update on Download Queue page (zero full-page flicker!)
+    if (S.page === 'downloads') {
+      const fill = document.getElementById(`dl-fill-${t.id}`);
+      const det = document.getElementById(`dl-detail-${t.id}`);
+      const spEl = document.getElementById(`dl-speed-${t.id}`);
+      const pcEl = document.getElementById(`dl-pct-${t.id}`);
+      const avgEl = document.getElementById('dl-avg-pct');
+      if (fill && det) {
+        fill.style.width = `${pct}%`;
+        det.textContent = t.detail;
+        det.title = t.detail;
+        if (spEl) { spEl.textContent = spd; spEl.style.display = spd ? '' : 'none'; }
+        if (pcEl) { pcEl.textContent = `${pct}%`; pcEl.style.display = ''; }
+        if (avgEl) {
+          const active = S.downloadTasks.filter((x) => !x.done);
+          const avg = active.length ? ((active.reduce((a, b) => a + (b.progress || 0), 0) / active.length) * 100).toFixed(1) : '0.0';
+          avgEl.textContent = `${avg} %`;
+        }
+      } else {
+        renderPage(false);
+      }
+    }
+    // In-place DOM update for inline JRE progress strip on Settings & Version Settings
+    if (t.id === S.adoptiumDlId) {
+      const stEl = document.getElementById('java-dl-stage');
+      const pcEl = document.getElementById('java-dl-pct');
+      const flEl = document.getElementById('java-dl-fill');
+      if (stEl) stEl.textContent = t.detail;
+      if (pcEl) pcEl.textContent = `${pct}%`;
+      if (flEl) flEl.style.width = `${pct}%`;
+    }
   });
   await listen('launch-perf', ({ payload }) => {
     if (!payload) return;
