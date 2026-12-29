@@ -1,8 +1,12 @@
+use crate::core::dl_cancel::{CancelSignal, CANCELLED_ERR};
 use crate::core::modrinth::{build_download_client, build_http_client};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
 
 const BMCL_MANIFEST: &str = "https://bmclapi2.bangbang93.com/mc/game/version_manifest_v2.json";
 const MOJANG_MANIFEST: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
@@ -168,11 +172,47 @@ fn to_official_url(raw: &str) -> String {
     }
 }
 
-async fn download_with_failover(
+#[derive(Debug, Clone)]
+pub struct MojangDlProgress {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_kbps: f64,
+    pub percent: f64,
+    pub log_line: Option<String>,
+}
+
+async fn atomic_write_bytes(dst: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(p) = dst.parent() {
+        tokio::fs::create_dir_all(p).await.map_err(|e| e.to_string())?;
+    }
+    let file_name = dst
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("file.bin");
+    let part = dst.with_file_name(format!("{}.tsuru.part", file_name));
+    if let Err(e) = tokio::fs::write(&part, bytes).await {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(e.to_string());
+    }
+    if let Err(e) = tokio::fs::rename(&part, dst).await {
+        let _ = tokio::fs::remove_file(dst).await;
+        if let Err(e2) = tokio::fs::rename(&part, dst).await {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(format!("写入文件失败: {} / {}", e, e2));
+        }
+    }
+    Ok(())
+}
+
+async fn download_with_failover_cancellable(
     client: &reqwest::Client,
     raw_url: &str,
     prefer_mirror: bool,
+    cancel: &CancelSignal,
+    byte_counter: Option<&Arc<AtomicU64>>,
 ) -> Result<Vec<u8>, String> {
+    cancel.check()?;
     let bmcl = to_bmcl_url(raw_url);
     let official = to_official_url(raw_url);
     let mut urls: Vec<&str> = Vec::with_capacity(2);
@@ -189,10 +229,39 @@ async fn download_with_failover(
     }
     let mut last_err = String::new();
     for u in urls {
-        match client.get(u).send().await {
-            Ok(r) if r.status().is_success() => {
-                if let Ok(b) = r.bytes().await {
-                    return Ok(b.to_vec());
+        cancel.check()?;
+        let send_res = tokio::select! {
+            _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+            r = client.get(u).send() => r,
+        };
+        match send_res {
+            Ok(mut r) if r.status().is_success() => {
+                let mut buf = Vec::with_capacity(
+                    r.content_length().unwrap_or(0).min(32 * 1024 * 1024) as usize,
+                );
+                let mut ok = true;
+                loop {
+                    let next = tokio::select! {
+                        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+                        c = r.chunk() => c,
+                    };
+                    match next {
+                        Ok(Some(ch)) => {
+                            if let Some(cnt) = byte_counter {
+                                cnt.fetch_add(ch.len() as u64, Ordering::Relaxed);
+                            }
+                            buf.extend_from_slice(&ch);
+                        }
+                        Ok(None) => break,
+                        Err(e) => {
+                            last_err = e.to_string();
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+                if ok {
+                    return Ok(buf);
                 }
             }
             Ok(r) => last_err = format!("HTTP {}", r.status().as_u16()),
@@ -210,9 +279,52 @@ pub async fn install_vanilla_version(
     prefer_mirror: bool,
     custom_name: &str,
 ) -> Result<String, String> {
+    install_vanilla_version_streamed(
+        version,
+        minecraft_dir,
+        prefer_mirror,
+        custom_name,
+        CancelSignal::new(),
+        |_| {},
+    )
+    .await
+}
+
+/// Streamed & cancellable vanilla Minecraft installer reporting real MB/s speed and file progress!
+pub async fn install_vanilla_version_streamed<F>(
+    version: &ManifestVersion,
+    minecraft_dir: &Path,
+    prefer_mirror: bool,
+    custom_name: &str,
+    cancel: Arc<CancelSignal>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(MojangDlProgress) + Send + Sync + 'static,
+{
+    cancel.check()?;
+    let cb = Arc::new(on_progress);
+    let dl_bytes = Arc::new(AtomicU64::new(0));
+    let started = Instant::now();
+    let emit = |stage: String, pct: f64| {
+        let got = dl_bytes.load(Ordering::Relaxed);
+        let secs = started.elapsed().as_secs_f64().max(0.05);
+        let kbps = (got as f64 / 1024.0) / secs;
+        cb(MojangDlProgress {
+            stage,
+            downloaded_bytes: got,
+            total_bytes: 0,
+            speed_kbps: kbps,
+            percent: pct,
+            log_line: None,
+        });
+    };
+
     let api_client = build_http_client();
     let dl_client = build_download_client();
-    let json_bytes = download_with_failover(&api_client, &version.url, prefer_mirror).await?;
+    emit(format!("正在拉取 Minecraft {} 版本清单...", version.id), 4.0);
+    let json_bytes =
+        download_with_failover_cancellable(&api_client, &version.url, prefer_mirror, &cancel, Some(&dl_bytes)).await?;
     let mut val: Value = serde_json::from_slice(&json_bytes).map_err(|e| e.to_string())?;
 
     let final_id = if custom_name.trim().is_empty() {
@@ -229,7 +341,15 @@ pub async fn install_vanilla_version(
     }
 
     let vdir = minecraft_dir.join("versions").join(&final_id);
+    let vjson_path = vdir.join(format!("{}.json", final_id));
+    let vdir_existed = vdir.is_dir();
     tokio::fs::create_dir_all(&vdir).await.map_err(|e| e.to_string())?;
+
+    let cleanup_if_cancelled = |vdir_p: &Path, json_p: &Path, existed: bool| {
+        if !existed && !json_p.is_file() {
+            let _ = std::fs::remove_dir_all(vdir_p);
+        }
+    };
 
     // 1. Client JAR + SHA-1 verification
     if let Some(client_obj) = val.get("downloads").and_then(|d| d.get("client")) {
@@ -237,19 +357,35 @@ pub async fn install_vanilla_version(
             let expected_sha1 = client_obj.get("sha1").and_then(|s| s.as_str()).unwrap_or("");
             let jar_path = vdir.join(format!("{}.jar", final_id));
             if !jar_path.is_file() {
-                let jar_bytes = download_with_failover(&dl_client, raw_url, prefer_mirror).await?;
+                emit(format!("正在下载客户端核心 {}.jar...", final_id), 10.0);
+                let jar_bytes = match download_with_failover_cancellable(
+                    &dl_client,
+                    raw_url,
+                    prefer_mirror,
+                    &cancel,
+                    Some(&dl_bytes),
+                )
+                .await
+                {
+                    Ok(b) => b,
+                    Err(e) => {
+                        cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+                        return Err(e);
+                    }
+                };
                 if !expected_sha1.is_empty() {
                     let actual = hex::encode(Sha1::digest(&jar_bytes));
                     if !actual.eq_ignore_ascii_case(expected_sha1) {
+                        cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
                         return Err(format!("客户端 JAR SHA-1 校验失败 ({} != {})", actual, expected_sha1));
                     }
                 }
-                tokio::fs::write(&jar_path, &jar_bytes).await.map_err(|e| e.to_string())?;
+                atomic_write_bytes(&jar_path, &jar_bytes).await?;
             }
         }
     }
 
-    // 2. Download missing Windows Libraries (concurrent batches of 12 with error tracking!)
+    // 2. Download missing Windows Libraries (concurrent batches of 12 with error tracking + cancellation!)
     let libs_dir = minecraft_dir.join("libraries");
     let mut lib_jobs: Vec<(std::path::PathBuf, String, String)> = Vec::new();
     if let Some(libs) = val.get("libraries").and_then(|l| l.as_array()) {
@@ -269,7 +405,6 @@ pub async fn install_vanilla_version(
                     }
                 }
             }
-            // Windows native classifier if present
             if let Some(cls) = lib.get("natives").and_then(|n| n.get("windows")).and_then(|s| s.as_str()) {
                 let key = cls.replace("${arch}", "64");
                 if let Some(nobj) = lib.get("downloads").and_then(|d| d.get("classifiers")).and_then(|c| c.get(&key)) {
@@ -288,37 +423,53 @@ pub async fn install_vanilla_version(
         }
     }
 
+    let total_libs = lib_jobs.len();
     let mut failed_libs = 0usize;
-    for batch in lib_jobs.chunks(12) {
+    for (bi, batch) in lib_jobs.chunks(12).enumerate() {
+        if cancel.is_cancelled() {
+            cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+            return Err(CANCELLED_ERR.into());
+        }
         let mut handles = Vec::new();
         for (dst, u, sha) in batch {
             let c = dl_client.clone();
             let d = dst.clone();
             let url = u.clone();
             let expected = sha.clone();
+            let sig = Arc::clone(&cancel);
+            let cnt = Arc::clone(&dl_bytes);
             handles.push(tokio::spawn(async move {
-                let bytes = download_with_failover(&c, &url, prefer_mirror).await?;
+                let bytes = download_with_failover_cancellable(&c, &url, prefer_mirror, &sig, Some(&cnt)).await?;
                 if !expected.is_empty() {
                     let actual = hex::encode(Sha1::digest(&bytes));
                     if !actual.eq_ignore_ascii_case(&expected) {
                         return Err(format!("依赖库 SHA-1 校验失败: {}", d.display()));
                     }
                 }
-                if let Some(p) = d.parent() {
-                    let _ = tokio::fs::create_dir_all(p).await;
-                }
-                tokio::fs::write(&d, &bytes).await.map_err(|e| e.to_string())?;
+                atomic_write_bytes(&d, &bytes).await?;
                 Ok::<(), String>(())
             }));
         }
         for h in handles {
             match h.await {
                 Ok(Ok(())) => {}
+                Ok(Err(e)) if e.contains(CANCELLED_ERR) => {
+                    cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+                    return Err(CANCELLED_ERR.into());
+                }
                 _ => failed_libs += 1,
             }
         }
+        let done_n = ((bi + 1) * 12).min(total_libs);
+        let pct = 20.0 + (done_n as f64 / total_libs.max(1) as f64) * 40.0;
+        emit(format!("正在下载依赖库 ({}/{})...", done_n, total_libs), pct.min(60.0));
+    }
+    if cancel.is_cancelled() {
+        cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+        return Err(CANCELLED_ERR.into());
     }
     if failed_libs > 0 {
+        cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
         return Err(format!("有 {} 个依赖库下载失败，请切换镜像或重试", failed_libs));
     }
 
@@ -332,12 +483,18 @@ pub async fn install_vanilla_version(
             let idx_path = idx_dir.join(format!("{}.json", id));
             let idx_bytes = if idx_path.is_file() {
                 tokio::fs::read(&idx_path).await.ok()
-            } else if let Ok(bytes) = download_with_failover(&api_client, u, prefer_mirror).await {
-                let _ = tokio::fs::create_dir_all(&idx_dir).await;
-                let _ = tokio::fs::write(&idx_path, &bytes).await;
-                Some(bytes)
             } else {
-                None
+                match download_with_failover_cancellable(&api_client, u, prefer_mirror, &cancel, Some(&dl_bytes)).await {
+                    Ok(bytes) => {
+                        let _ = atomic_write_bytes(&idx_path, &bytes).await;
+                        Some(bytes)
+                    }
+                    Err(e) if e.contains(CANCELLED_ERR) => {
+                        cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+                        return Err(CANCELLED_ERR.into());
+                    }
+                    Err(_) => None,
+                }
             };
 
             if let Some(raw_idx) = idx_bytes {
@@ -357,28 +514,40 @@ pub async fn install_vanilla_version(
                                 }
                             }
                         }
-                        for batch in asset_jobs.chunks(24) {
+                        let total_a = asset_jobs.len();
+                        for (bi, batch) in asset_jobs.chunks(24).enumerate() {
+                            if cancel.is_cancelled() {
+                                cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+                                return Err(CANCELLED_ERR.into());
+                            }
                             let mut handles = Vec::new();
                             for (dst, hash) in batch {
                                 let c = dl_client.clone();
                                 let d = dst.clone();
                                 let h_str = hash.clone();
+                                let sig = Arc::clone(&cancel);
+                                let cnt = Arc::clone(&dl_bytes);
                                 handles.push(tokio::spawn(async move {
                                     let raw_u = format!(
                                         "https://resources.download.minecraft.net/{}/{}",
                                         &h_str[..2],
                                         h_str
                                     );
-                                    if let Ok(bytes) = download_with_failover(&c, &raw_u, prefer_mirror).await {
-                                        if let Some(p) = d.parent() {
-                                            let _ = tokio::fs::create_dir_all(p).await;
-                                        }
-                                        let _ = tokio::fs::write(&d, &bytes).await;
+                                    if let Ok(bytes) =
+                                        download_with_failover_cancellable(&c, &raw_u, prefer_mirror, &sig, Some(&cnt))
+                                            .await
+                                    {
+                                        let _ = atomic_write_bytes(&d, &bytes).await;
                                     }
                                 }));
                             }
                             for h in handles {
                                 let _ = h.await;
+                            }
+                            if (bi + 1) % 2 == 0 || (bi + 1) * 24 >= total_a {
+                                let done_a = ((bi + 1) * 24).min(total_a);
+                                let pct = 60.0 + (done_a as f64 / total_a.max(1) as f64) * 37.0;
+                                emit(format!("正在补全游戏资源 ({}/{})...", done_a, total_a), pct.min(97.0));
                             }
                         }
                     }
@@ -387,28 +556,34 @@ pub async fn install_vanilla_version(
         }
     }
 
+    if cancel.is_cancelled() {
+        cleanup_if_cancelled(&vdir, &vjson_path, vdir_existed);
+        return Err(CANCELLED_ERR.into());
+    }
     // 4. Write version JSON LAST so interrupted downloads never leave fake healthy instances!
     let out_json = serde_json::to_vec_pretty(&val).unwrap_or(json_bytes);
-    tokio::fs::write(vdir.join(format!("{}.json", final_id)), &out_json)
-        .await
-        .map_err(|e| e.to_string())?;
+    atomic_write_bytes(&vjson_path, &out_json).await?;
+    emit(format!("Minecraft {} 核心安装完成", final_id), 100.0);
 
     Ok(final_id)
 }
 
 /// Pre-launch integrity check & fast concurrent auto-repair for missing libraries, client JAR,
-/// and asset objects (e.g. partial installs or external launcher imports). Completes in <5ms when healthy.
+/// and asset objects (e.g. partial installs or external launcher imports). Completes in <5ms when healthy
+/// with ZERO progress events emitted; when files are missing, streams real-time MB/s progress and supports instant cancel!
 pub async fn ensure_instance_files<F>(
     minecraft_dir: &Path,
     version_id: &str,
     child_json: &Value,
     parent_json: Option<&Value>,
     prefer_mirror: bool,
-    mut on_status: F,
+    cancel: Arc<CancelSignal>,
+    on_progress: F,
 ) -> Result<(usize, usize), String>
 where
-    F: FnMut(String),
+    F: Fn(MojangDlProgress) + Send + Sync + 'static,
 {
+    cancel.check()?;
     let libs_dir = minecraft_dir.join("libraries");
     let mut lib_jobs: Vec<(std::path::PathBuf, String, String)> = Vec::new();
     let mut seen_libs = std::collections::HashSet::new();
@@ -510,56 +685,8 @@ where
         }
     }
 
-    let dl_client = build_download_client();
-    let mut libs_repaired = 0usize;
-    if !lib_jobs.is_empty() {
-        let total = lib_jobs.len();
-        on_status(format!(
-            "检测到缺失 {} 个核心依赖库，正在 16 路并发自动补全（BMCLAPI / 官方双源）...",
-            total
-        ));
-        let mut failed = 0usize;
-        for (bi, batch) in lib_jobs.chunks(16).enumerate() {
-            let mut handles = Vec::new();
-            for (dst, u, sha) in batch {
-                let c = dl_client.clone();
-                let d = dst.clone();
-                let url = u.clone();
-                let expected = sha.clone();
-                handles.push(tokio::spawn(async move {
-                    let bytes = download_with_failover(&c, &url, prefer_mirror).await?;
-                    if !expected.is_empty() {
-                        let actual = hex::encode(Sha1::digest(&bytes));
-                        if !actual.eq_ignore_ascii_case(&expected) {
-                            return Err(format!("SHA-1 校验失败: {}", d.display()));
-                        }
-                    }
-                    if let Some(p) = d.parent() {
-                        let _ = tokio::fs::create_dir_all(p).await;
-                    }
-                    tokio::fs::write(&d, &bytes).await.map_err(|e| e.to_string())?;
-                    Ok::<(), String>(())
-                }));
-            }
-            for h in handles {
-                match h.await {
-                    Ok(Ok(())) => libs_repaired += 1,
-                    _ => failed += 1,
-                }
-            }
-            let done_now = ((bi + 1) * 16).min(total);
-            on_status(format!("依赖库补全进度：{}/{}（成功 {}）", done_now, total, libs_repaired));
-        }
-        if failed > 0 {
-            return Err(format!(
-                "自动补全依赖库时有 {} / {} 个下载失败，请检查网络或切换下载源后重试",
-                failed, total
-            ));
-        }
-    }
-
-    // Check missing Asset Index + Asset Objects (sound / language packs)
-    let mut assets_repaired = 0usize;
+    // Pre-scan missing asset objects too so we know exact total work upfront (still <5ms when healthy!)
+    let mut asset_jobs: Vec<(std::path::PathBuf, String)> = Vec::new();
     let ai_opt = child_json
         .get("assetIndex")
         .or_else(|| parent_json.and_then(|p| p.get("assetIndex")));
@@ -570,21 +697,23 @@ where
         ) {
             let idx_dir = minecraft_dir.join("assets").join("indexes");
             let idx_path = idx_dir.join(format!("{}.json", id));
-            let api_client = build_http_client();
             let idx_bytes = if idx_path.is_file() {
                 tokio::fs::read(&idx_path).await.ok()
-            } else if let Ok(bytes) = download_with_failover(&api_client, u, prefer_mirror).await {
-                let _ = tokio::fs::create_dir_all(&idx_dir).await;
-                let _ = tokio::fs::write(&idx_path, &bytes).await;
-                Some(bytes)
             } else {
-                None
+                let api_client = build_http_client();
+                match download_with_failover_cancellable(&api_client, u, prefer_mirror, &cancel, None).await {
+                    Ok(bytes) => {
+                        let _ = atomic_write_bytes(&idx_path, &bytes).await;
+                        Some(bytes)
+                    }
+                    Err(e) if e.contains(CANCELLED_ERR) => return Err(CANCELLED_ERR.into()),
+                    Err(_) => None,
+                }
             };
             if let Some(raw_idx) = idx_bytes {
                 if let Ok(idx_val) = serde_json::from_slice::<Value>(&raw_idx) {
                     if let Some(objs) = idx_val.get("objects").and_then(|o| o.as_object()) {
                         let objects_dir = minecraft_dir.join("assets").join("objects");
-                        let mut asset_jobs: Vec<(std::path::PathBuf, String)> = Vec::new();
                         let mut seen = std::collections::HashSet::new();
                         for obj in objs.values() {
                             if let Some(hash) = obj.get("hash").and_then(|h| h.as_str()) {
@@ -596,52 +725,153 @@ where
                                 }
                             }
                         }
-                        if !asset_jobs.is_empty() {
-                            let total_a = asset_jobs.len();
-                            on_status(format!(
-                                "检测到缺失 {} 个游戏资源文件（音效/语言），正在 24 路并发补全...",
-                                total_a
-                            ));
-                            for (bi, batch) in asset_jobs.chunks(24).enumerate() {
-                                let mut handles = Vec::new();
-                                for (dst, hash) in batch {
-                                    let c = dl_client.clone();
-                                    let d = dst.clone();
-                                    let h_str = hash.clone();
-                                    handles.push(tokio::spawn(async move {
-                                        let raw_u = format!(
-                                            "https://resources.download.minecraft.net/{}/{}",
-                                            &h_str[..2],
-                                            h_str
-                                        );
-                                        if let Ok(bytes) = download_with_failover(&c, &raw_u, prefer_mirror).await {
-                                            if let Some(p) = d.parent() {
-                                                let _ = tokio::fs::create_dir_all(p).await;
-                                            }
-                                            if tokio::fs::write(&d, &bytes).await.is_ok() {
-                                                return true;
-                                            }
-                                        }
-                                        false
-                                    }));
-                                }
-                                for h in handles {
-                                    if matches!(h.await, Ok(true)) {
-                                        assets_repaired += 1;
-                                    }
-                                }
-                                if (bi + 1) % 4 == 0 || (bi + 1) * 24 >= total_a {
-                                    let done_now = ((bi + 1) * 24).min(total_a);
-                                    on_status(format!("资源文件补全进度：{}/{}", done_now, total_a));
-                                }
-                            }
-                        }
                     }
                 }
             }
         }
     }
 
+    // Zero-spam fast path: nothing missing!
+    if lib_jobs.is_empty() && asset_jobs.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let dl_client = build_download_client();
+    let dl_bytes = Arc::new(AtomicU64::new(0));
+    let started = Instant::now();
+    let total_all = (lib_jobs.len() + asset_jobs.len()).max(1);
+    let emit = |stage: String, done_units: usize, log_line: Option<String>| {
+        let got = dl_bytes.load(Ordering::Relaxed);
+        let secs = started.elapsed().as_secs_f64().max(0.05);
+        let kbps = (got as f64 / 1024.0) / secs;
+        let pct = (3.0 + (done_units as f64 / total_all as f64) * 96.0).min(99.0);
+        on_progress(MojangDlProgress {
+            stage,
+            downloaded_bytes: got,
+            total_bytes: 0,
+            speed_kbps: kbps,
+            percent: pct,
+            log_line,
+        });
+    };
+
+    let mut libs_repaired = 0usize;
+    let total_libs = lib_jobs.len();
+    if !lib_jobs.is_empty() {
+        let init_msg = format!(
+            "检测到缺失 {} 个核心依赖库，正在 16 路并发自动补全（BMCLAPI / 官方双源）...",
+            total_libs
+        );
+        emit(format!("补全核心依赖库 (0/{})...", total_libs), 0, Some(init_msg));
+        let mut failed = 0usize;
+        for (bi, batch) in lib_jobs.chunks(16).enumerate() {
+            cancel.check()?;
+            let mut handles = Vec::new();
+            for (dst, u, sha) in batch {
+                let c = dl_client.clone();
+                let d = dst.clone();
+                let url = u.clone();
+                let expected = sha.clone();
+                let sig = Arc::clone(&cancel);
+                let cnt = Arc::clone(&dl_bytes);
+                handles.push(tokio::spawn(async move {
+                    let bytes =
+                        download_with_failover_cancellable(&c, &url, prefer_mirror, &sig, Some(&cnt)).await?;
+                    if !expected.is_empty() {
+                        let actual = hex::encode(Sha1::digest(&bytes));
+                        if !actual.eq_ignore_ascii_case(&expected) {
+                            return Err(format!("SHA-1 校验失败: {}", d.display()));
+                        }
+                    }
+                    atomic_write_bytes(&d, &bytes).await?;
+                    Ok::<(), String>(())
+                }));
+            }
+            for h in handles {
+                match h.await {
+                    Ok(Ok(())) => libs_repaired += 1,
+                    Ok(Err(e)) if e.contains(CANCELLED_ERR) => return Err(CANCELLED_ERR.into()),
+                    _ => failed += 1,
+                }
+            }
+            cancel.check()?;
+            let done_now = ((bi + 1) * 16).min(total_libs);
+            let msg = format!("依赖库补全进度：{}/{}（成功 {}）", done_now, total_libs, libs_repaired);
+            emit(msg.clone(), done_now, Some(msg));
+        }
+        if failed > 0 {
+            return Err(format!(
+                "自动补全依赖库时有 {} / {} 个下载失败，请检查网络或切换下载源后重试",
+                failed, total_libs
+            ));
+        }
+    }
+
+    let mut assets_repaired = 0usize;
+    let total_a = asset_jobs.len();
+    if !asset_jobs.is_empty() {
+        let init_msg = format!(
+            "检测到缺失 {} 个游戏资源文件（音效/语言），正在 24 路并发补全...",
+            total_a
+        );
+        emit(
+            format!("补全游戏资源 (0/{})...", total_a),
+            total_libs,
+            Some(init_msg),
+        );
+        for (bi, batch) in asset_jobs.chunks(24).enumerate() {
+            cancel.check()?;
+            let mut handles = Vec::new();
+            for (dst, hash) in batch {
+                let c = dl_client.clone();
+                let d = dst.clone();
+                let h_str = hash.clone();
+                let sig = Arc::clone(&cancel);
+                let cnt = Arc::clone(&dl_bytes);
+                handles.push(tokio::spawn(async move {
+                    let raw_u = format!(
+                        "https://resources.download.minecraft.net/{}/{}",
+                        &h_str[..2],
+                        h_str
+                    );
+                    match download_with_failover_cancellable(&c, &raw_u, prefer_mirror, &sig, Some(&cnt)).await {
+                        Ok(bytes) => Ok(atomic_write_bytes(&d, &bytes).await.is_ok()),
+                        Err(e) if e.contains(CANCELLED_ERR) => Err(CANCELLED_ERR.to_string()),
+                        Err(_) => Ok(false),
+                    }
+                }));
+            }
+            for h in handles {
+                match h.await {
+                    Ok(Ok(true)) => assets_repaired += 1,
+                    Ok(Err(e)) if e.contains(CANCELLED_ERR) => return Err(CANCELLED_ERR.into()),
+                    _ => {}
+                }
+            }
+            cancel.check()?;
+            let done_now = ((bi + 1) * 24).min(total_a);
+            let log_opt = if (bi + 1) % 4 == 0 || done_now >= total_a {
+                Some(format!("资源文件补全进度：{}/{}", done_now, total_a))
+            } else {
+                None
+            };
+            emit(
+                format!("补全游戏资源 ({}/{})...", done_now, total_a),
+                total_libs + done_now,
+                log_opt,
+            );
+        }
+    }
+
+    let final_got = dl_bytes.load(Ordering::Relaxed);
+    on_progress(MojangDlProgress {
+        stage: format!("补全完成（{} 依赖库 · {} 资源）", libs_repaired, assets_repaired),
+        downloaded_bytes: final_got,
+        total_bytes: final_got,
+        speed_kbps: 0.0,
+        percent: 100.0,
+        log_line: None,
+    });
     Ok((libs_repaired, assets_repaired))
 }
 

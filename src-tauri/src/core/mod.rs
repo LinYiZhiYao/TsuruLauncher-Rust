@@ -5,6 +5,7 @@ pub mod auth;
 pub mod bisect;
 pub mod config;
 pub mod crash;
+pub mod dl_cancel;
 pub mod dpapi;
 pub mod fps_doctor;
 pub mod game_options;

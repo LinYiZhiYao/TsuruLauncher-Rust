@@ -375,9 +375,13 @@ function renderP2pRoom(S) {
       </div>
 
       ${S.p2pDownloading && S.p2pDlProgress ? `<div class="inset-card col" style="padding:10px 13px;gap:6px">
-        <div class="row-between" style="font-size:11.5px;color:var(--t2)">
-          <span id="p2p-dl-stage">${esc(S.p2pDlProgress.stage || '正在下载 EasyTier...')}</span>
-          <span id="p2p-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${S.p2pDlProgress.percent || 0}%</span>
+        <div class="row-between" style="font-size:11.5px;color:var(--t2);gap:8px">
+          <span id="p2p-dl-stage" class="truncate">${esc(S.p2pDlProgress.stage || '正在下载 EasyTier...')}</span>
+          <div class="row" style="gap:7px;flex-shrink:0">
+            <span id="p2p-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${S.p2pDlProgress.percent || 0}%</span>
+            <button class="btn-ghost btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="nav" data-page="downloads">查看下载进度 →</button>
+            ${S.p2pDlId ? `<button class="btn-danger btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="cancel-dl" data-val="${S.p2pDlId}">取消</button>` : ''}
+          </div>
         </div>
         <div class="update-prog-track"><div id="p2p-dl-fill" class="update-prog-fill" style="width:${S.p2pDlProgress.percent || 0}%"></div></div>
       </div>` : ''}
@@ -1176,6 +1180,7 @@ export function renderSettings(S) {
                 <div class="row" style="gap:7px;flex-shrink:0">
                   <span id="java-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${pct}%</span>
                   <button class="btn-ghost btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="nav" data-page="downloads">查看下载进度 →</button>
+                  <button class="btn-danger btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="cancel-dl" data-val="${jt.id}" ${jt.cancelling ? 'disabled' : ''}>${jt.cancelling ? '取消中...' : '取消'}</button>
                 </div>
               </div>
               <div class="update-prog-track"><div id="java-dl-fill" class="update-prog-fill" style="width:${pct}%"></div></div>
@@ -1249,7 +1254,7 @@ export function renderSettings(S) {
         <div class="settings-row col" style="align-items:stretch;gap:10px">
           <div class="row-between" style="flex-wrap:wrap;gap:8px">
             <div>
-              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.2（Rust + Tauri v2）</div>
+              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.3（Rust + Tauri v2）</div>
               <div style="font-size:12px;color:var(--t3)">${S.updateResult ? (S.updateResult.is_newer ? `发现新版本 ${esc(S.updateResult.latest_tag)}${S.updateResult.asset_size_bytes ? ` · ${(S.updateResult.asset_size_bytes / (1024 * 1024)).toFixed(2)} MB` : ''}` : `已是最新版本 (${esc(S.updateResult.latest_tag)})`) : '通过 GitHub Releases SemVer 检测更新，支持 SHA-256 校验一键热更'}</div>
             </div>
             <div class="row" style="flex-wrap:wrap">

@@ -1,7 +1,9 @@
+use crate::core::dl_cancel::{CancelSignal, CANCELLED_ERR};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 const OFFICIAL_API: &str = "https://api.modrinth.com/v2";
@@ -712,11 +714,37 @@ pub async fn install_specific_file_streamed<F>(
     kind: ProjectKind,
     target_dir: &Path,
     prefer_mcim: bool,
+    on_progress: F,
+) -> Result<PathBuf, String>
+where
+    F: FnMut(u64, u64, f64),
+{
+    install_specific_file_streamed_cancellable(
+        file_url,
+        filename,
+        kind,
+        target_dir,
+        prefer_mcim,
+        CancelSignal::new(),
+        on_progress,
+    )
+    .await
+}
+
+/// Streams a specific file URL with live progress, instant cancellation, and atomic `.part` swap.
+pub async fn install_specific_file_streamed_cancellable<F>(
+    file_url: &str,
+    filename: &str,
+    kind: ProjectKind,
+    target_dir: &Path,
+    prefer_mcim: bool,
+    cancel: Arc<CancelSignal>,
     mut on_progress: F,
 ) -> Result<PathBuf, String>
 where
     F: FnMut(u64, u64, f64),
 {
+    cancel.check()?;
     let client = build_download_client();
     let mirrored = file_url.replace("https://cdn.modrinth.com", "https://mod.mcimirror.top");
     let urls: Vec<&str> = if mirrored == file_url {
@@ -729,16 +757,25 @@ where
 
     let mut last_err = String::new();
     for u in urls {
-        match client.get(u).send().await {
+        cancel.check()?;
+        let send_res = tokio::select! {
+            _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+            r = client.get(u).send() => r,
+        };
+        match send_res {
             Ok(mut r) if r.status().is_success() => {
                 let total = r.content_length().unwrap_or(0);
                 let mut buf = Vec::with_capacity(if total > 0 && total < 64 * 1024 * 1024 { total as usize } else { 65536 });
                 let started = std::time::Instant::now();
                 let mut last_emit = std::time::Instant::now();
                 let mut stream_ok = true;
-                while let Some(ch_res) = r.chunk().await.transpose() {
-                    match ch_res {
-                        Ok(ch) => {
+                loop {
+                    let next = tokio::select! {
+                        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+                        c = r.chunk() => c,
+                    };
+                    match next {
+                        Ok(Some(ch)) => {
                             buf.extend_from_slice(&ch);
                             if last_emit.elapsed().as_millis() >= 90 {
                                 let secs = started.elapsed().as_secs_f64().max(0.05);
@@ -747,6 +784,7 @@ where
                                 last_emit = std::time::Instant::now();
                             }
                         }
+                        Ok(None) => break,
                         Err(e) => {
                             last_err = e.to_string();
                             stream_ok = false;
@@ -755,6 +793,7 @@ where
                     }
                 }
                 if stream_ok {
+                    cancel.check()?;
                     let secs = started.elapsed().as_secs_f64().max(0.05);
                     on_progress(buf.len() as u64, total.max(buf.len() as u64), (buf.len() as f64 / 1024.0) / secs);
                     let dest_dir = target_dir.join(kind.install_subdir());
@@ -764,7 +803,18 @@ where
                         .and_then(|n| n.to_str())
                         .unwrap_or("resource.bin");
                     let out_path = dest_dir.join(safe_name);
-                    tokio::fs::write(&out_path, &buf).await.map_err(|e| e.to_string())?;
+                    let part_path = dest_dir.join(format!("{}.tsuru.part", safe_name));
+                    if let Err(e) = tokio::fs::write(&part_path, &buf).await {
+                        let _ = tokio::fs::remove_file(&part_path).await;
+                        return Err(e.to_string());
+                    }
+                    if let Err(e) = tokio::fs::rename(&part_path, &out_path).await {
+                        let _ = tokio::fs::remove_file(&out_path).await;
+                        if let Err(e2) = tokio::fs::rename(&part_path, &out_path).await {
+                            let _ = tokio::fs::remove_file(&part_path).await;
+                            return Err(format!("写入文件失败: {} / {}", e, e2));
+                        }
+                    }
                     return Ok(out_path);
                 }
             }

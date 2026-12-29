@@ -3,6 +3,7 @@ use crate::core::auth::{self, AccountKind};
 use crate::core::bisect::{self, BisectSession};
 use crate::core::config::{self, InstanceProfile, LauncherConfig};
 use crate::core::crash::{self, CrashDiagnosis, LatestCrashFile};
+use crate::core::dl_cancel::CancelRegistry;
 use crate::core::fps_doctor::{self, FpsDoctorReport};
 use crate::core::game_options::{self, GameOptionsDto};
 use crate::core::importer::{self, ExternalProfile, ImportSummary};
@@ -84,6 +85,7 @@ pub struct AppState {
     pub killed_pids: Mutex<HashSet<u32>>,
     pub launch_logs: Mutex<Vec<String>>,
     pub p2p: Arc<Mutex<P2pRuntime>>,
+    pub dl_cancels: CancelRegistry,
     pub cli: CliBootstrap,
     pub persist_config: bool,
 }
@@ -116,6 +118,7 @@ impl AppState {
                 "[Tsuru] Rust + Tauri v2 原生引擎初始化完成，等待启动游戏实例...".into(),
             ]),
             p2p: Arc::new(Mutex::new(P2pRuntime::default())),
+            dl_cancels: CancelRegistry::new(),
             cli,
             persist_config,
         }
@@ -585,7 +588,7 @@ pub fn clear_disk_cache() -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
-    loader::check_github_update("v2.0.2").await
+    loader::check_github_update("v2.0.3").await
 }
 
 #[tauri::command]
@@ -752,6 +755,7 @@ pub async fn launch_instance(
     version_id: String,
     quick_play_server: Option<String>,
     quick_play_world: Option<String>,
+    dl_id: Option<u32>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<(u32, String), String> {
@@ -805,24 +809,43 @@ pub async fn launch_instance(
     // Auto-verify & concurrently repair missing libraries/assets (<5ms no-op when already complete!)
     if !prof.skip_integrity_check {
         let prefer_mirror = cfg.download_source != "official";
+        let (cancel, _cancel_guard) = state.dl_cancels.register(dl_id);
         let app_emit = app.clone();
-        let emit_prep = |msg: String| {
-            let stamped = format!("[{}] [STATUS] {}", chrono::Local::now().format("%H:%M:%S"), msg);
-            if let Some(st) = app_emit.try_state::<AppState>() {
-                let mut logs = st.launch_logs.lock().unwrap();
-                logs.push(stamped.clone());
-                if logs.len() > 3000 {
-                    let drop_n = logs.len() - 3000;
-                    logs.drain(0..drop_n);
+        let inst_label = inst.id.clone();
+        let emit_prog = move |prog: mojang::MojangDlProgress| {
+            if let Some(msg) = prog.log_line {
+                let stamped = format!("[{}] [STATUS] {}", chrono::Local::now().format("%H:%M:%S"), msg);
+                if let Some(st) = app_emit.try_state::<AppState>() {
+                    let mut logs = st.launch_logs.lock().unwrap();
+                    logs.push(stamped.clone());
+                    if logs.len() > 3000 {
+                        let drop_n = logs.len() - 3000;
+                        logs.drain(0..drop_n);
+                    }
                 }
+                let _ = app_emit.emit(
+                    "launch-log",
+                    LaunchEventPayload {
+                        pid: 0,
+                        lines: vec![stamped],
+                    },
+                );
             }
-            let _ = app_emit.emit(
-                "launch-log",
-                LaunchEventPayload {
-                    pid: 0,
-                    lines: vec![stamped],
-                },
-            );
+            if let Some(id) = dl_id {
+                let _ = app_emit.emit(
+                    "dl-progress",
+                    DlProgressPayload {
+                        dl_id: id,
+                        downloaded_bytes: prog.downloaded_bytes,
+                        total_bytes: prog.total_bytes,
+                        speed_kbps: prog.speed_kbps,
+                        stage: Some(prog.stage),
+                        percent: Some(prog.percent),
+                        auto_title: Some(format!("核心补全 · {}", inst_label)),
+                        auto_subtitle: Some("启动前自动补齐缺失依赖库与资源文件".into()),
+                    },
+                );
+            }
         };
         let (repaired_libs, repaired_assets) = mojang::ensure_instance_files(
             &mc_dir,
@@ -830,7 +853,8 @@ pub async fn launch_instance(
             &child_json,
             parent_json.as_ref(),
             prefer_mirror,
-            emit_prep,
+            cancel,
+            emit_prog,
         )
         .await?;
         if repaired_libs > 0 || repaired_assets > 0 {
@@ -1155,6 +1179,20 @@ pub struct DlProgressPayload {
     pub speed_kbps: f64,
     pub stage: Option<String>,
     pub percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_subtitle: Option<String>,
+}
+
+#[tauri::command]
+pub fn cancel_download_task_cmd(dl_id: u32, state: State<'_, AppState>) -> bool {
+    state.dl_cancels.cancel_one(dl_id)
+}
+
+#[tauri::command]
+pub fn cancel_all_downloads_cmd(state: State<'_, AppState>) -> usize {
+    state.dl_cancels.cancel_all()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1171,6 +1209,7 @@ pub async fn install_resource_file(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    let (cancel, _cancel_guard) = state.dl_cancels.register(dl_id);
     let (cfg, prefer_mcim, custom_api) = {
         let g = state.cfg.lock().unwrap();
         (g.clone(), g.prefer_mcim_mirror, g.modrinth_api_url.clone())
@@ -1193,6 +1232,8 @@ pub async fn install_resource_file(
                     speed_kbps,
                     stage: None,
                     percent: None,
+                    auto_title: None,
+                    auto_subtitle: None,
                 },
             );
         }
@@ -1200,15 +1241,20 @@ pub async fn install_resource_file(
     // If installing a Modpack into the launcher, download `.mrpack` and import as a complete instance!
     if pk == ProjectKind::Modpack && to_instance {
         let tmp_dir = config::tsuru_local_cache_dir().join("mrpacks");
-        let mrpack_path = modrinth::install_specific_file_streamed(
+        let mrpack_path = modrinth::install_specific_file_streamed_cancellable(
             &file_url,
             &filename,
             ProjectKind::Modpack,
             &tmp_dir,
             prefer_mcim,
+            Arc::clone(&cancel),
             emit_prog,
         )
         .await?;
+        if cancel.is_cancelled() {
+            let _ = std::fs::remove_file(&mrpack_path);
+            return Err(crate::core::dl_cancel::CANCELLED_ERR.into());
+        }
         let mc_dir = PathBuf::from(&cfg.game_path);
         let javas = java::detect_java_runtimes(&mc_dir);
         let java_opt = if !cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file() {
@@ -1231,12 +1277,13 @@ pub async fn install_resource_file(
     } else {
         dirs::download_dir().unwrap_or_else(|| config::tsuru_appdata_dir().join("downloads"))
     };
-    let path = modrinth::install_specific_file_streamed(
+    let path = modrinth::install_specific_file_streamed_cancellable(
         &file_url,
         &filename,
         pk,
         &target_dir,
         prefer_mcim,
+        Arc::clone(&cancel),
         emit_prog,
     )
     .await?;
@@ -1248,6 +1295,9 @@ pub async fn install_resource_file(
             .map(|i| (i.mc_version, i.loader.to_ascii_lowercase()))
             .unwrap_or_default();
         for dep_id in required_dep_ids.iter().take(6) {
+            if cancel.is_cancelled() {
+                break;
+            }
             if modrinth::install_latest_file(
                 dep_id,
                 ProjectKind::Mod,
@@ -1341,9 +1391,11 @@ pub async fn install_instance_cmd(
     kind: String,
     loader_version: String,
     custom_name: String,
+    dl_id: Option<u32>,
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    let (cancel, _cancel_guard) = state.dl_cancels.register(dl_id);
     let (mc_dir, use_bmcl, java_cfg) = {
         let g = state.cfg.lock().unwrap();
         (PathBuf::from(&g.game_path), g.download_source != "official", g.java_path.clone())
@@ -1369,17 +1421,98 @@ pub async fn install_instance_cmd(
         InstallProgressPayload {
             id: mv.id.clone(),
             stage: format!("正在安装 Minecraft {} ({})…", mv.id, kind),
-            progress: 18,
+            progress: 12,
         },
     );
 
     let installed_id = match lk {
-        LoaderKind::Vanilla => mojang::install_vanilla_version(&mv, &mc_dir, use_bmcl, &custom_name).await?,
-        LoaderKind::Fabric => loader::install_fabric_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
-        LoaderKind::Quilt => loader::install_quilt_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
-        LoaderKind::Forge => loader::install_forge_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
-        LoaderKind::NeoForge => loader::install_neoforge_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
-        LoaderKind::OptiFine => loader::install_optifine_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
+        LoaderKind::Vanilla => {
+            let app_emit = app.clone();
+            mojang::install_vanilla_version_streamed(
+                &mv,
+                &mc_dir,
+                use_bmcl,
+                &custom_name,
+                Arc::clone(&cancel),
+                move |prog| {
+                    if let Some(id) = dl_id {
+                        let _ = app_emit.emit(
+                            "dl-progress",
+                            DlProgressPayload {
+                                dl_id: id,
+                                downloaded_bytes: prog.downloaded_bytes,
+                                total_bytes: prog.total_bytes,
+                                speed_kbps: prog.speed_kbps,
+                                stage: Some(prog.stage),
+                                percent: Some(prog.percent),
+                                auto_title: None,
+                                auto_subtitle: None,
+                            },
+                        );
+                    }
+                },
+            )
+            .await?
+        }
+        other => {
+            // Pre-install vanilla base with full progress + cancellation before running loader!
+            let parent_json = mc_dir
+                .join("versions")
+                .join(&mv.id)
+                .join(format!("{}.json", mv.id));
+            if !parent_json.is_file() {
+                let app_emit = app.clone();
+                mojang::install_vanilla_version_streamed(
+                    &mv,
+                    &mc_dir,
+                    use_bmcl,
+                    "",
+                    Arc::clone(&cancel),
+                    move |prog| {
+                        if let Some(id) = dl_id {
+                            let _ = app_emit.emit(
+                                "dl-progress",
+                                DlProgressPayload {
+                                    dl_id: id,
+                                    downloaded_bytes: prog.downloaded_bytes,
+                                    total_bytes: prog.total_bytes,
+                                    speed_kbps: prog.speed_kbps,
+                                    stage: Some(prog.stage),
+                                    percent: Some((prog.percent * 0.78).min(78.0)),
+                                    auto_title: None,
+                                    auto_subtitle: None,
+                                },
+                            );
+                        }
+                    },
+                )
+                .await?;
+            }
+            cancel.check()?;
+            if let Some(id) = dl_id {
+                let _ = app.emit(
+                    "dl-progress",
+                    DlProgressPayload {
+                        dl_id: id,
+                        downloaded_bytes: 0,
+                        total_bytes: 0,
+                        speed_kbps: 0.0,
+                        stage: Some(format!("正在写入 {} {} 加载器配置...", kind, loader_version)),
+                        percent: Some(84.0),
+                        auto_title: None,
+                        auto_subtitle: None,
+                    },
+                );
+            }
+            match other {
+                LoaderKind::Fabric => loader::install_fabric_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
+                LoaderKind::Quilt => loader::install_quilt_instance(&mv, &loader_version, &custom_name, &mc_dir, use_bmcl).await?,
+                LoaderKind::Forge => loader::install_forge_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
+                LoaderKind::NeoForge => loader::install_neoforge_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
+                LoaderKind::OptiFine => loader::install_optifine_instance(&mv, &loader_version, &custom_name, &mc_dir, &java_path, use_bmcl).await?,
+                LoaderKind::Vanilla => unreachable!(),
+            }
+        }
     };
     let _ = app.emit(
         "install-progress",
@@ -1520,9 +1653,10 @@ pub async fn install_adoptium_java_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
+    let (cancel, _cancel_guard) = state.dl_cancels.register(dl_id);
     let prefer_mirror = state.cfg.lock().unwrap().download_source != "official";
     let app_emit = app.clone();
-    let path = parity_services::download_adoptium_java_streamed(major, prefer_mirror, move |prog| {
+    let path = parity_services::download_adoptium_java_streamed(major, prefer_mirror, cancel, move |prog| {
         if let Some(id) = dl_id {
             let _ = app_emit.emit(
                 "dl-progress",
@@ -1533,6 +1667,8 @@ pub async fn install_adoptium_java_cmd(
                     speed_kbps: prog.speed_kbps,
                     stage: Some(prog.stage),
                     percent: Some(prog.percent),
+                    auto_title: None,
+                    auto_subtitle: None,
                 },
             );
         }
@@ -2281,11 +2417,33 @@ pub async fn p2p_status_cmd(
 }
 
 #[tauri::command]
-pub async fn p2p_download_core_cmd(app: AppHandle) -> Result<String, String> {
-    let win = app
-        .get_webview_window("main")
-        .ok_or_else(|| "主窗口不可用".to_string())?;
-    p2p::download_easytier_core(&win).await
+pub async fn p2p_download_core_cmd(
+    dl_id: Option<u32>,
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let (cancel, _cancel_guard) = state.dl_cancels.register(dl_id);
+    let prefer_mirror = state.cfg.lock().unwrap().download_source != "official";
+    let win = app.get_webview_window("main");
+    let app_emit = app.clone();
+    p2p::download_easytier_core_streamed(win.as_ref(), prefer_mirror, cancel, move |prog| {
+        if let Some(id) = dl_id {
+            let _ = app_emit.emit(
+                "dl-progress",
+                DlProgressPayload {
+                    dl_id: id,
+                    downloaded_bytes: prog.downloaded_bytes,
+                    total_bytes: prog.total_bytes,
+                    speed_kbps: prog.speed_kbps,
+                    stage: Some(prog.stage),
+                    percent: Some(prog.percent),
+                    auto_title: None,
+                    auto_subtitle: None,
+                },
+            );
+        }
+    })
+    .await
 }
 
 #[tauri::command]

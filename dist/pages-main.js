@@ -1122,6 +1122,7 @@ export function renderLoaderSelection(S) {
 export function renderDownloadManager(S) {
   const active = S.downloadTasks.filter((t) => !t.done);
   const failed = S.downloadTasks.filter((t) => t.failed);
+  const retryable = S.downloadTasks.filter((t) => (t.failed || t.cancelled) && t.retryPayload);
   const avgPct = active.length ? ((active.reduce((a, b) => a + (b.progress || 0), 0) / active.length) * 100).toFixed(1) : '0.0';
 
   return `<div style="display:grid;grid-template-columns:236px 1fr;gap:16px;padding:18px 22px;height:100%;overflow:hidden">
@@ -1143,34 +1144,36 @@ export function renderDownloadManager(S) {
           <button class="btn-circle" style="width:34px;height:34px" data-act="nav-back">${icon('arrowLeft', 14)}</button>
           <div>
             <div style="font-size:20px;font-weight:700">下载队列</div>
-            <div style="font-size:11.5px;color:var(--t3)">实时追踪游戏核心、加载器与资源站下载任务</div>
+            <div style="font-size:11.5px;color:var(--t3)">实时追踪游戏核心、补全修复、JRE、EasyTier 与资源站任务（支持单任务随时取消）</div>
           </div>
         </div>
         <div class="row" style="gap:8px">
-          <button class="btn-circle warn" style="width:34px;height:34px" data-act="retry-failed-dls" title="重试失败任务 (${failed.length})" ${failed.length ? '' : 'disabled'}>${icon('rotateCcw', 14)}</button>
+          <button class="btn-circle warn" style="width:34px;height:34px" data-act="retry-failed-dls" title="重试失败/已取消任务 (${retryable.length})" ${retryable.length ? '' : 'disabled'}>${icon('rotateCcw', 14)}</button>
           <button class="btn-circle" style="width:34px;height:34px" data-act="clear-done-dls" title="清除已完成">${icon('trash', 14)}</button>
-          <button class="btn-circle danger" style="width:34px;height:34px" data-act="clear-all-dls" title="清空全部">${icon('close', 14)}</button>
+          <button class="btn-circle danger" style="width:34px;height:34px" data-act="clear-all-dls" title="取消进行中任务并清空全部">${icon('close', 14)}</button>
         </div>
       </div>
 
       ${S.downloadTasks.length
         ? `<div class="col" style="gap:10px" data-stagger-host>${S.downloadTasks.map((t) => `
           <div class="glass-card specular-card col" data-dl-card="${t.id}" style="padding:15px 18px;gap:8px">
-            <div class="row-between">
+            <div class="row-between" style="gap:10px">
               <div class="flex-1 truncate"><div class="truncate" style="font-weight:700;font-size:14px">${esc(t.title)}</div><div class="truncate" style="font-size:11.5px;color:var(--t3)">${esc(t.subtitle)}</div></div>
-              <div class="row" style="gap:6px">
+              <div class="row" style="gap:6px;flex-shrink:0">
                 <span id="dl-speed-${t.id}" class="badge-info mono" style="font-size:10.5px;${t.speedLabel && !t.done ? '' : 'display:none'}">${esc(t.speedLabel || '')}</span>
                 <span id="dl-pct-${t.id}" class="mono" style="font-size:11.5px;font-weight:700;color:var(--accent);${!t.done ? '' : 'display:none'}">${Math.round((t.progress || 0) * 100)}%</span>
-                <span class="${t.failed ? 'badge-warn' : t.done ? 'badge-accent' : 'badge-neutral'}">${esc(t.statusLabel)}</span>
+                <span id="dl-status-${t.id}" class="${t.failed ? 'badge-warn' : t.cancelled ? 'badge-neutral' : t.done ? 'badge-accent' : 'badge-neutral'}">${esc(t.statusLabel)}</span>
+                ${!t.done ? `<button class="btn-danger btn-sm" style="min-height:23px;padding:0 9px;font-size:11px;border-radius:999px" data-act="cancel-dl" data-val="${t.id}" ${t.cancelling ? 'disabled' : ''}>${t.cancelling ? '取消中...' : '取消'}</button>` : ''}
+                ${t.done && (t.failed || t.cancelled) && t.retryPayload ? `<button class="btn-ghost btn-sm" style="min-height:23px;padding:0 9px;font-size:11px;border-radius:999px" data-act="retry-one-dl" data-val="${t.id}">${icon('rotateCcw', 11)} 重试</button>` : ''}
               </div>
             </div>
-            <div class="splash-track" style="width:100%"><div id="dl-fill-${t.id}" class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%;${t.failed ? 'background:var(--danger)' : ''}"></div></div>
+            <div class="splash-track" style="width:100%"><div id="dl-fill-${t.id}" class="splash-fill" style="width:${Math.round((t.progress || 0) * 100)}%;${t.failed ? 'background:var(--danger)' : t.cancelled ? 'background:var(--t3);opacity:.5' : ''}"></div></div>
             <div id="dl-detail-${t.id}" class="truncate" style="font-size:11.5px;color:${t.failed ? 'var(--danger)' : 'var(--t3)'}" title="${esc(t.detail)}">${esc(t.detail)}</div>
           </div>`).join('')}</div>`
         : `<div class="glass-card specular-card col" style="margin:auto;padding:34px 42px;align-items:center;text-align:center;max-width:440px;gap:12px">
              <div class="hero-inst-icon" style="width:58px;height:58px">${icon('download', 26)}</div>
              <div style="font-size:18px;font-weight:700">当前没有下载任务</div>
-             <div style="font-size:12.5px;color:var(--t3);line-height:1.5">安装游戏核心、加载器或资源站模组时，实时下载进度与多路并行状态会显示在这里。</div>
+             <div style="font-size:12.5px;color:var(--t3);line-height:1.5">安装游戏核心、启动前核心补全、Adoptium JRE、EasyTier 联机核心或资源站模组时，实时速度与进度会显示在这里，并支持单任务随时取消。</div>
              <div class="row" style="margin-top:6px">
                <button class="btn-primary" data-act="nav" data-page="download">前往实例库</button>
                <button class="btn-ghost" data-act="nav" data-page="resources">浏览资源站</button>

@@ -209,6 +209,8 @@ fn main() {
             commands::delete_content_file,
             commands::check_and_update_mods_cmd,
             commands::install_adoptium_java_cmd,
+            commands::cancel_download_task_cmd,
+            commands::cancel_all_downloads_cmd,
             commands::get_skins_cmd,
             commands::import_skin_cmd,
             commands::upload_skin_to_account_cmd,

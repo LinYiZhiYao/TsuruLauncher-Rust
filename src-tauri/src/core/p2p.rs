@@ -1,4 +1,5 @@
 use crate::core::config::tsuru_appdata_dir;
+use crate::core::dl_cancel::{CancelSignal, CANCELLED_ERR};
 use crate::core::modrinth::{build_download_client, build_http_client};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -190,30 +191,63 @@ struct P2pDlEvent {
     percent: u8,
 }
 
-/// Downloads latest EasyTier Windows x64 release from GitHub (with CN mirror fallback) and extracts core + cli.
-pub async fn download_easytier_core(window: &WebviewWindow) -> Result<String, String> {
-    let emit = |stage: &str, percent: u8| {
-        let _ = window.emit(
-            "p2p-dl-progress",
-            P2pDlEvent {
-                stage: stage.to_string(),
-                percent,
-            },
-        );
+#[derive(Debug, Clone)]
+pub struct P2pDlProgress {
+    pub stage: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub speed_kbps: f64,
+    pub percent: f64,
+}
+
+/// Downloads latest EasyTier Windows x64 release from GitHub (with CN mirror failover), instant cancellation,
+/// atomic staging extraction, and dual `p2p-dl-progress` + unified `dl-progress` streaming!
+pub async fn download_easytier_core_streamed<F>(
+    window: Option<&WebviewWindow>,
+    prefer_mirror: bool,
+    cancel: Arc<CancelSignal>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(P2pDlProgress) + Send + Sync + 'static,
+{
+    cancel.check()?;
+    let cb = Arc::new(on_progress);
+    let emit = |stage: &str, downloaded_bytes: u64, total_bytes: u64, speed_kbps: f64, percent: f64| {
+        if let Some(w) = window {
+            let _ = w.emit(
+                "p2p-dl-progress",
+                P2pDlEvent {
+                    stage: stage.to_string(),
+                    percent: percent.round().clamp(0.0, 100.0) as u8,
+                },
+            );
+        }
+        cb(P2pDlProgress {
+            stage: stage.to_string(),
+            downloaded_bytes,
+            total_bytes,
+            speed_kbps,
+            percent,
+        });
     };
 
-    emit("正在查询 EasyTier 最新 Windows 核心...", 8);
+    emit("正在查询 EasyTier 最新 Windows 核心...", 0, 0, 0.0, 5.0);
     let client = build_http_client();
     let rel_url = "https://api.github.com/repos/EasyTier/EasyTier/releases/latest";
-    let resp = client
-        .get(rel_url)
-        .send()
-        .await
-        .map_err(|e| format!("查询 EasyTier 版本失败: {}", e))?;
+    let resp = tokio::select! {
+        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+        r = client.get(rel_url).send() => r,
+    }
+    .map_err(|e| format!("查询 EasyTier 版本失败: {}", e))?;
     if !resp.status().is_success() {
         return Err(format!("GitHub API 返回 HTTP {}", resp.status().as_u16()));
     }
-    let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let v: Value = tokio::select! {
+        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+        j = resp.json() => j,
+    }
+    .map_err(|e| e.to_string())?;
     let tag = v
         .get("tag_name")
         .and_then(|s| s.as_str())
@@ -238,48 +272,67 @@ pub async fn download_easytier_core(window: &WebviewWindow) -> Result<String, St
         .ok_or_else(|| "未在 EasyTier Release 中找到 windows-x86_64.zip".to_string())?
         .to_string();
 
-    let candidates = [
-        asset_url.clone(),
-        format!("https://gh-proxy.com/{}", asset_url),
-        format!("https://mirror.ghproxy.com/{}", asset_url),
-    ];
+    let candidates: Vec<(&str, String)> = if prefer_mirror {
+        vec![
+            ("gh-proxy 加速镜像", format!("https://gh-proxy.com/{}", asset_url)),
+            ("GitHub 官方源", asset_url.clone()),
+            ("ghproxy 备用镜像", format!("https://mirror.ghproxy.com/{}", asset_url)),
+        ]
+    } else {
+        vec![
+            ("GitHub 官方源", asset_url.clone()),
+            ("gh-proxy 加速镜像", format!("https://gh-proxy.com/{}", asset_url)),
+            ("ghproxy 备用镜像", format!("https://mirror.ghproxy.com/{}", asset_url)),
+        ]
+    };
 
     let dl_client = build_download_client();
     let mut zip_bytes: Option<Vec<u8>> = None;
     let mut last_err = String::new();
 
-    for (idx, url) in candidates.iter().enumerate() {
-        emit(
-            if idx == 0 {
-                "正在下载 EasyTier 核心 (~8 MB)..."
-            } else {
-                "正在切换加速镜像下载 EasyTier 核心..."
-            },
-            20,
-        );
-        match dl_client.get(url).send().await {
+    for (src_label, url) in &candidates {
+        cancel.check()?;
+        emit(&format!("正在从 {} 下载 EasyTier {}...", src_label, tag), 0, 0, 0.0, 12.0);
+        let send_res = tokio::select! {
+            _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+            r = dl_client.get(url).send() => r,
+        };
+        match send_res {
             Ok(mut r) if r.status().is_success() => {
                 let total = r.content_length().unwrap_or(0);
                 let mut data = Vec::with_capacity(total.min(32 * 1024 * 1024) as usize);
                 let mut ok = true;
-                let mut last_pct: u8 = 20;
+                let started = Instant::now();
                 let mut last_emit = Instant::now();
                 loop {
-                    match r.chunk().await {
+                    let next_chunk = tokio::select! {
+                        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+                        c = r.chunk() => c,
+                    };
+                    match next_chunk {
                         Ok(Some(chunk)) => {
                             data.extend_from_slice(&chunk);
-                            if total > 0 {
-                                let p = (20.0 + (data.len() as f64 / total as f64) * 65.0).min(85.0) as u8;
-                                if p != last_pct && last_emit.elapsed() >= Duration::from_millis(100) {
-                                    last_pct = p;
-                                    last_emit = Instant::now();
-                                    emit("正在下载 EasyTier 联机核心...", p);
-                                }
-                            }
                             if data.len() > 64 * 1024 * 1024 {
                                 ok = false;
                                 last_err = "下载体积超出安全上限 (64 MB)".into();
                                 break;
+                            }
+                            if last_emit.elapsed() >= Duration::from_millis(100) {
+                                last_emit = Instant::now();
+                                let secs = started.elapsed().as_secs_f64().max(0.05);
+                                let kbps = (data.len() as f64 / 1024.0) / secs;
+                                let pct = if total > 0 {
+                                    12.0 + (data.len() as f64 / total as f64) * 74.0
+                                } else {
+                                    (12.0 + (data.len() as f64 / (10.0 * 1024.0 * 1024.0)) * 70.0).min(84.0)
+                                };
+                                emit(
+                                    &format!("正从 {} 下载 EasyTier {}...", src_label, tag),
+                                    data.len() as u64,
+                                    total,
+                                    kbps,
+                                    pct.min(86.0),
+                                );
                             }
                         }
                         Ok(None) => break,
@@ -292,6 +345,15 @@ pub async fn download_easytier_core(window: &WebviewWindow) -> Result<String, St
                 }
                 let size_ok = total == 0 || data.len() as u64 == total;
                 if ok && size_ok && data.len() > 500_000 {
+                    let final_len = data.len() as u64;
+                    let secs = started.elapsed().as_secs_f64().max(0.05);
+                    emit(
+                        "下载完成，准备解压 easytier-core.exe 与 easytier-cli.exe...",
+                        final_len,
+                        total.max(final_len),
+                        (final_len as f64 / 1024.0) / secs,
+                        88.0,
+                    );
                     zip_bytes = Some(data);
                     break;
                 } else if ok && !size_ok {
@@ -303,17 +365,33 @@ pub async fn download_easytier_core(window: &WebviewWindow) -> Result<String, St
         }
     }
 
+    cancel.check()?;
     let bytes = zip_bytes.ok_or_else(|| format!("下载 EasyTier 失败: {}", last_err))?;
-    emit("正在解压 easytier-core.exe 与 easytier-cli.exe...", 90);
+    let total_zip = bytes.len() as u64;
 
     let dest = easytier_dir();
+    let staging = dest.join(".staging");
+    let cancel_unzip = Arc::clone(&cancel);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&staging);
+        fs::create_dir_all(&staging).map_err(|e| e.to_string())?;
         let cursor = std::io::Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("解压 ZIP 失败: {}", e))?;
+        let mut archive = zip::ZipArchive::new(cursor).map_err(|e| {
+            let _ = fs::remove_dir_all(&staging);
+            format!("解压 ZIP 失败: {}", e)
+        })?;
+        let mut extracted: Vec<String> = Vec::new();
         let mut found_core = false;
         for i in 0..archive.len() {
-            let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+            if cancel_unzip.is_cancelled() {
+                let _ = fs::remove_dir_all(&staging);
+                return Err(CANCELLED_ERR.into());
+            }
+            let mut entry = archive.by_index(i).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging);
+                e.to_string()
+            })?;
             if entry.is_dir() {
                 continue;
             }
@@ -324,22 +402,43 @@ pub async fn download_easytier_core(window: &WebviewWindow) -> Result<String, St
                 .to_string();
             let low = base.to_ascii_lowercase();
             if low == "easytier-core.exe" || low == "easytier-cli.exe" || low == "packet.dll" || low == "wintun.dll" {
-                let mut out = fs::File::create(dest.join(&base)).map_err(|e| e.to_string())?;
-                std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                let mut out = fs::File::create(staging.join(&base)).map_err(|e| {
+                    let _ = fs::remove_dir_all(&staging);
+                    e.to_string()
+                })?;
+                std::io::copy(&mut entry, &mut out).map_err(|e| {
+                    let _ = fs::remove_dir_all(&staging);
+                    e.to_string()
+                })?;
+                extracted.push(base);
                 if low == "easytier-core.exe" {
                     found_core = true;
                 }
             }
         }
+        if cancel_unzip.is_cancelled() {
+            let _ = fs::remove_dir_all(&staging);
+            return Err(CANCELLED_ERR.into());
+        }
         if !found_core {
+            let _ = fs::remove_dir_all(&staging);
             return Err("压缩包内未找到 easytier-core.exe".into());
         }
+        for fname in extracted {
+            let target = dest.join(&fname);
+            let _ = fs::remove_file(&target);
+            fs::rename(staging.join(&fname), &target).map_err(|e| {
+                let _ = fs::remove_dir_all(&staging);
+                format!("写入 {} 失败: {}", fname, e)
+            })?;
+        }
+        let _ = fs::remove_dir_all(&staging);
         Ok(())
     })
     .await
     .map_err(|e| e.to_string())??;
 
-    emit("EasyTier 核心就绪", 100);
+    emit(&format!("EasyTier {} 核心就绪", tag), total_zip, total_zip, 0.0, 100.0);
     Ok(tag)
 }
 

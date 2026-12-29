@@ -1,5 +1,6 @@
 use crate::core::auth::Account;
 use crate::core::config::tsuru_appdata_dir;
+use crate::core::dl_cancel::{CancelSignal, CANCELLED_ERR};
 use crate::core::dpapi;
 use crate::core::modrinth::{build_download_client, build_http_client};
 use serde::{Deserialize, Serialize};
@@ -9,6 +10,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize)]
@@ -200,16 +202,18 @@ fn parse_tuna_latest_jre_zip(html: &str) -> Option<String> {
 }
 
 /// Downloads and extracts Adoptium Temurin OpenJDK JRE (8 / 17 / 21 / 25) into `%APPDATA%\TsuruLauncher\runtime\jre-<major>`
-/// with Tsinghua TUNA CN mirror priority + Adoptium/gh-proxy failover and byte-level streaming + unzip progress!
+/// with Tsinghua TUNA CN mirror priority + Adoptium/gh-proxy failover, instant cancellation, and byte-level streaming + unzip progress!
 pub async fn download_adoptium_java_streamed<F>(
     major: u32,
     prefer_mirror: bool,
+    cancel: Arc<CancelSignal>,
     on_progress: F,
 ) -> Result<PathBuf, String>
 where
     F: Fn(JavaDlProgress) + Send + Sync + 'static,
 {
-    let cb = std::sync::Arc::new(on_progress);
+    cancel.check()?;
+    let cb = Arc::new(on_progress);
     cb(JavaDlProgress {
         stage: format!("正在解析 Adoptium JRE {} 最快镜像源...", major),
         downloaded_bytes: 0,
@@ -220,7 +224,7 @@ where
 
     let api_client = build_http_client();
     let dl_client = reqwest::Client::builder()
-        .user_agent("TsuruLauncher-Rust/2.0.2")
+        .user_agent("TsuruLauncher-Rust/2.0.3")
         .connect_timeout(std::time::Duration::from_secs(12))
         .timeout(std::time::Duration::from_secs(300))
         .build()
@@ -231,13 +235,22 @@ where
 
     // 1. Tsinghua TUNA mirror (gigabit speed in China!)
     if prefer_mirror {
+        cancel.check()?;
         let tuna_dir = format!(
             "https://mirrors.tuna.tsinghua.edu.cn/Adoptium/{}/jre/x64/windows/",
             major
         );
-        if let Ok(resp) = api_client.get(&tuna_dir).send().await {
+        let tuna_res = tokio::select! {
+            _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+            r = api_client.get(&tuna_dir).send() => r,
+        };
+        if let Ok(resp) = tuna_res {
             if resp.status().is_success() {
-                if let Ok(html) = resp.text().await {
+                let text_res = tokio::select! {
+                    _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+                    t = resp.text() => t,
+                };
+                if let Ok(html) = text_res {
                     if let Some(zip_name) = parse_tuna_latest_jre_zip(&html) {
                         candidates.push(("清华 TUNA 镜像".into(), format!("{}{}", tuna_dir, zip_name)));
                     }
@@ -247,13 +260,22 @@ where
     }
 
     // 2. Adoptium official metadata API (+ gh-proxy CN fallback)
+    cancel.check()?;
     let meta_url = format!(
         "https://api.adoptium.net/v3/assets/latest/{}/hotspot?architecture=x64&image_type=jre&os=windows",
         major
     );
-    if let Ok(resp) = api_client.get(&meta_url).send().await {
+    let meta_res = tokio::select! {
+        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+        r = api_client.get(&meta_url).send() => r,
+    };
+    if let Ok(resp) = meta_res {
         if resp.status().is_success() {
-            if let Ok(arr) = resp.json::<Vec<Value>>().await {
+            let json_res = tokio::select! {
+                _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+                j = resp.json::<Vec<Value>>() => j,
+            };
+            if let Ok(arr) = json_res {
                 if let Some(link) = arr
                     .first()
                     .and_then(|x| x.get("binary"))
@@ -280,6 +302,7 @@ where
     let mut bytes_opt: Option<Vec<u8>> = None;
     let mut last_err = String::new();
     for (src_label, url) in &candidates {
+        cancel.check()?;
         cb(JavaDlProgress {
             stage: format!("正在从 {} 下载 JRE {}...", src_label, major),
             downloaded_bytes: 0,
@@ -287,7 +310,11 @@ where
             speed_kbps: 0.0,
             percent: 5.0,
         });
-        match dl_client.get(url).send().await {
+        let send_res = tokio::select! {
+            _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+            r = dl_client.get(url).send() => r,
+        };
+        match send_res {
             Ok(mut resp) if resp.status().is_success() => {
                 let total = resp.content_length().unwrap_or(0);
                 let mut data = Vec::with_capacity(total.min(96 * 1024 * 1024) as usize);
@@ -295,7 +322,11 @@ where
                 let mut last_emit = std::time::Instant::now();
                 let mut ok = true;
                 loop {
-                    match resp.chunk().await {
+                    let next_chunk = tokio::select! {
+                        _ = cancel.cancelled() => return Err(CANCELLED_ERR.into()),
+                        c = resp.chunk() => c,
+                    };
+                    match next_chunk {
                         Ok(Some(chunk)) => {
                             data.extend_from_slice(&chunk);
                             if data.len() > 256 * 1024 * 1024 {
@@ -352,26 +383,37 @@ where
             Err(e) => last_err = e.to_string(),
         }
     }
+    cancel.check()?;
     let bytes = bytes_opt.ok_or_else(|| format!("下载 Adoptium JRE {} 失败: {}", major, last_err))?;
     let total_zip_bytes = bytes.len() as u64;
 
-    let runtime_root = tsuru_appdata_dir().join("runtime").join(format!("jre-{}", major));
-    let cb_unzip = std::sync::Arc::clone(&cb);
+    let runtime_parent = tsuru_appdata_dir().join("runtime");
+    let runtime_root = runtime_parent.join(format!("jre-{}", major));
+    let staging_root = runtime_parent.join(format!("jre-{}.staging", major));
+    let cb_unzip = Arc::clone(&cb);
+    let cancel_unzip = Arc::clone(&cancel);
     tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("解压 JDK ZIP 失败: {}", e))?;
         let entry_count = archive.len();
         let total_entries = entry_count.max(1);
-        let _ = fs::remove_dir_all(&runtime_root);
-        fs::create_dir_all(&runtime_root).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(&staging_root);
+        fs::create_dir_all(&staging_root).map_err(|e| e.to_string())?;
         for i in 0..entry_count {
+            if cancel_unzip.is_cancelled() {
+                let _ = fs::remove_dir_all(&staging_root);
+                return Err(CANCELLED_ERR.into());
+            }
             {
-                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                let mut entry = archive.by_index(i).map_err(|e| {
+                    let _ = fs::remove_dir_all(&staging_root);
+                    e.to_string()
+                })?;
                 let name = entry.name().to_string();
                 if name.contains("..") {
                     continue;
                 }
-                let out_path = runtime_root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
+                let out_path = staging_root.join(name.replace('/', std::path::MAIN_SEPARATOR_STR));
                 if entry.is_dir() {
                     let _ = fs::create_dir_all(&out_path);
                 } else {
@@ -394,8 +436,13 @@ where
                 });
             }
         }
-        // Locate `bin/javaw.exe`
-        for entry in WalkDir::new(&runtime_root).max_depth(3).into_iter().flatten() {
+        if cancel_unzip.is_cancelled() {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err(CANCELLED_ERR.into());
+        }
+        // Locate `bin/javaw.exe` inside staging before atomically replacing target
+        let mut rel_javaw: Option<PathBuf> = None;
+        for entry in WalkDir::new(&staging_root).max_depth(3).into_iter().flatten() {
             if entry.file_type().is_file()
                 && entry
                     .file_name()
@@ -403,17 +450,30 @@ where
                     .map(|n| n.eq_ignore_ascii_case("javaw.exe"))
                     .unwrap_or(false)
             {
-                cb_unzip(JavaDlProgress {
-                    stage: format!("Adoptium JRE {} 安装完成", major),
-                    downloaded_bytes: total_zip_bytes,
-                    total_bytes: total_zip_bytes,
-                    speed_kbps: 0.0,
-                    percent: 100.0,
-                });
-                return Ok(entry.path().to_path_buf());
+                if let Ok(rel) = entry.path().strip_prefix(&staging_root) {
+                    rel_javaw = Some(rel.to_path_buf());
+                    break;
+                }
             }
         }
-        Err("解压完成但未找到 bin\\javaw.exe".into())
+        let Some(rel) = rel_javaw else {
+            let _ = fs::remove_dir_all(&staging_root);
+            return Err("解压完成但未找到 bin\\javaw.exe".into());
+        };
+        let _ = fs::remove_dir_all(&runtime_root);
+        fs::rename(&staging_root, &runtime_root).map_err(|e| {
+            let _ = fs::remove_dir_all(&staging_root);
+            format!("替换目标 JRE 目录失败（可能有游戏正占用旧版本）: {}", e)
+        })?;
+        let final_javaw = runtime_root.join(rel);
+        cb_unzip(JavaDlProgress {
+            stage: format!("Adoptium JRE {} 安装完成", major),
+            downloaded_bytes: total_zip_bytes,
+            total_bytes: total_zip_bytes,
+            speed_kbps: 0.0,
+            percent: 100.0,
+        });
+        Ok(final_javaw)
     })
     .await
     .map_err(|e| e.to_string())?

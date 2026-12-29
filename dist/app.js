@@ -90,7 +90,7 @@ const S = {
 
   accountDropdownOpen: false,
   notifOpen: false,
-  notifications: ['Tsuru Launcher v2.0.2 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
+  notifications: ['Tsuru Launcher v2.0.3 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
   unreadNotifs: true,
   paletteOpen: false,
   paletteQuery: '',
@@ -128,6 +128,7 @@ const S = {
   modUpdating: false,
   adoptiumInstalling: null,
   adoptiumDlId: null,
+  pendingLaunchMeta: {},
 
   // Server Ping & Multi-Server Monitor
   serverStatus: null,
@@ -234,6 +235,7 @@ const S = {
   p2pLanWorlds: [],
   p2pScanningLan: false,
   p2pDownloading: false,
+  p2pDlId: null,
   p2pDlProgress: null,
   diffLeftId: '',
   diffRightId: '',
@@ -485,7 +487,7 @@ function renderTopbar() {
     <div class="brand-group" data-tauri-drag-region>
       <span style="color:var(--accent);display:flex">${icon('logo', 19)}</span>
       <span class="brand-name">Tsuru Launcher</span>
-      <span class="badge-accent">v2.0.2</span>
+      <span class="badge-accent">v2.0.3</span>
       <div class="history-pill">
         <button class="chrome-btn ${canBack ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-back" title="后退 (Alt+←)">${icon('arrowLeft', 13)}</button>
         <button class="chrome-btn ${canFwd ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-fwd" title="前进 (Alt+→)">${icon('arrowRight', 13)}</button>
@@ -2204,29 +2206,52 @@ async function launchById(id, quickPlayServer = null, quickPlayWorld = null, ski
     renderTopbar();
     toast('info', quickPlayWorld ? `正在直进存档「${quickPlayWorld}」` : `正在启动 ${id}`, '正在校验账户令牌、Java 版本、缺失依赖库与原生 DLL...');
     if (S.cfg.show_launch_log_on_start) await navigate('logs');
+    const repairDlId = S.nextDlId++;
+    S.pendingLaunchMeta[repairDlId] = { id, quickPlayServer, quickPlayWorld };
     try {
-      const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer, quickPlayWorld });
+      const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer, quickPlayWorld, dlId: repairDlId });
+      const rt = S.downloadTasks.find((x) => x.id === repairDlId);
+      if (rt && !rt.done) {
+        rt.done = true; rt.progress = 1; rt.speedLabel = ''; rt.statusLabel = '已完成';
+      }
       if (!exitedPids.has(pid)) {
         S.runningPid = pid;
         S.statusText = `正在运行 (PID ${pid})`;
         toast('success', `游戏已启动 (PID ${pid})`, id);
       }
       renderTopbar();
+      if (S.page === 'downloads') renderPage(false);
       if (S.page === 'logs') {
         const pidEl = document.getElementById('log-pid-badge');
         if (pidEl) pidEl.textContent = S.runningPid ? `PID ${S.runningPid}` : 'IDLE';
       }
     } catch (e) {
-      S.statusText = '启动失败';
-      S.launchLogs.push(`[ERROR] ${e}`);
-      toast('error', '启动失败', String(e));
+      const cancelled = isCancelError(e);
+      const rt = S.downloadTasks.find((x) => x.id === repairDlId);
+      if (rt && !rt.done) {
+        rt.done = true;
+        rt.cancelling = false;
+        rt.speedLabel = '';
+        if (cancelled) {
+          rt.cancelled = true; rt.failed = false; rt.statusLabel = '已取消'; rt.detail = '已取消核心补全与本次启动';
+        } else {
+          rt.failed = true; rt.statusLabel = '失败'; rt.detail = String(e);
+        }
+      }
+      S.statusText = cancelled ? '准备就绪' : '启动失败';
+      S.launchLogs.push(cancelled ? '[STATUS] 用户已取消核心补全，启动中止' : `[ERROR] ${e}`);
+      if (cancelled) toast('info', '已取消核心补全', '本次游戏启动已中止，可随时重试');
+      else toast('error', '启动失败', String(e));
       renderTopbar();
+      if (S.page === 'downloads') renderPage(false);
       if (S.page === 'logs') {
         const box = document.getElementById('live-log-box');
         if (box) { box.innerHTML = renderLaunchLogLines(S); box.scrollTop = box.scrollHeight; }
         const pidEl = document.getElementById('log-pid-badge');
         if (pidEl) pidEl.textContent = 'IDLE';
       }
+    } finally {
+      delete S.pendingLaunchMeta[repairDlId];
     }
   } finally {
     S.launching = false;
@@ -3269,17 +3294,47 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'clear-done-dls': S.downloadTasks = S.downloadTasks.filter((t) => !t.done); renderPage(false); break;
-    case 'clear-all-dls': S.downloadTasks = []; renderTopbar(); renderPage(false); break;
-    case 'retry-failed-dls': {
-      const failed = S.downloadTasks.filter((t) => t.failed && t.retryPayload);
-      if (!failed.length) { toast('info', '没有可重试的失败任务'); break; }
-      S.downloadTasks = S.downloadTasks.filter((t) => !t.failed);
-      renderPage(false);
-      for (const f of failed) {
-        if (f.retryType === 'mod') runModDownloadTask(f.retryPayload);
-        else if (f.retryType === 'instance') runInstanceInstallTask(f.retryPayload);
-        else if (f.retryType === 'java') runAdoptiumInstallTask(f.retryPayload.major);
+    case 'clear-all-dls':
+      if (S.downloadTasks.some((t) => !t.done)) {
+        await invoke('cancel_all_downloads_cmd').catch(() => {});
       }
+      S.downloadTasks = [];
+      renderTopbar(); renderPage(false); break;
+    case 'cancel-dl': {
+      const dlId = Number(val);
+      const t = S.downloadTasks.find((x) => x.id === dlId && !x.done);
+      if (t) {
+        t.cancelling = true;
+        t.statusLabel = '取消中';
+        t.detail = '正在中止网络流并清理临时文件...';
+        const stEl = document.getElementById(`dl-status-${dlId}`);
+        const detEl = document.getElementById(`dl-detail-${dlId}`);
+        if (stEl) stEl.textContent = '取消中';
+        if (detEl) detEl.textContent = t.detail;
+      }
+      await invoke('cancel_download_task_cmd', { dlId }).catch(() => {});
+      if (S.page === 'downloads' || S.page === 'settings' || (S.page === 'lab' && S.activeLabTool === 'p2p')) renderPage(false);
+      else if (S.page === 'version-settings') {
+        const slot = document.getElementById('vs-content-slot');
+        if (slot) slot.innerHTML = renderVsTabBody(S);
+      }
+      break;
+    }
+    case 'retry-one-dl': {
+      const dlId = Number(val);
+      const f = S.downloadTasks.find((t) => t.id === dlId && (t.failed || t.cancelled) && t.retryPayload);
+      if (!f) break;
+      S.downloadTasks = S.downloadTasks.filter((t) => t.id !== dlId);
+      renderPage(false);
+      dispatchRetryDownloadTask(f);
+      break;
+    }
+    case 'retry-failed-dls': {
+      const failed = S.downloadTasks.filter((t) => (t.failed || t.cancelled) && t.retryPayload);
+      if (!failed.length) { toast('info', '没有可重试的任务'); break; }
+      S.downloadTasks = S.downloadTasks.filter((t) => !(t.failed || t.cancelled));
+      renderPage(false);
+      for (const f of failed) dispatchRetryDownloadTask(f);
       break;
     }
     case 'create-shortcut':
@@ -3590,16 +3645,7 @@ document.addEventListener('click', async (ev) => {
       break;
     }
     case 'p2p-download-core': {
-      S.p2pDownloading = true;
-      S.p2pDlProgress = { stage: '正在连接 GitHub / 镜像源...', percent: 5 };
-      renderPage(false);
-      try {
-        const tag = await invoke('p2p_download_core_cmd');
-        S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: false });
-        toast('success', `EasyTier 核心 (${tag}) 安装成功`, '现在可以免管理员创建或加入 P2P 联机房间');
-      } catch (e) { toast('error', '下载 EasyTier 失败', String(e)); }
-      S.p2pDownloading = false;
-      renderPage(false);
+      runP2pDownloadTask();
       break;
     }
     case 'p2p-scan-lan': {
@@ -4755,12 +4801,26 @@ async function pingAllFavoriteServers() {
   if (S.modal?.type === 'servers') updateModalBody();
 }
 
-// Helper: Reusable Mod & Instance Download Tasks (supports Retry!)
+function isCancelError(err) {
+  return String(err || '').includes('下载已取消');
+}
+
+function dispatchRetryDownloadTask(task) {
+  if (task.retryType === 'mod') runModDownloadTask(task.retryPayload);
+  else if (task.retryType === 'instance') runInstanceInstallTask(task.retryPayload);
+  else if (task.retryType === 'java') runAdoptiumInstallTask(task.retryPayload.major);
+  else if (task.retryType === 'p2p') runP2pDownloadTask();
+  else if (task.retryType === 'launch' && task.retryPayload?.id) {
+    launchById(task.retryPayload.id, task.retryPayload.quickPlayServer, task.retryPayload.quickPlayWorld, true);
+  }
+}
+
+// Helper: Reusable Mod, Instance, Adoptium JRE & EasyTier Download Tasks (supports Cancel & Retry!)
 async function runModDownloadTask(payload) {
   const dlId = S.nextDlId++;
   S.downloadTasks.unshift({
     id: dlId, title: payload.title, subtitle: payload.filename, progress: 0.05,
-    statusLabel: '下载中', detail: '正在连接镜像源...', speedLabel: '', done: false, failed: false,
+    statusLabel: '下载中', detail: '正在连接镜像源...', speedLabel: '', done: false, failed: false, cancelled: false, cancelling: false,
     retryType: 'mod', retryPayload: payload,
   });
   renderTopbar();
@@ -4768,13 +4828,19 @@ async function runModDownloadTask(payload) {
   try {
     const resPath = await invoke('install_resource_file', { ...payload, dlId });
     const task = S.downloadTasks.find((t) => t.id === dlId);
-    if (task) { task.done = true; task.progress = 1; task.statusLabel = '已完成'; task.detail = resPath; }
+    if (task) { task.done = true; task.cancelling = false; task.progress = 1; task.speedLabel = ''; task.statusLabel = '已完成'; task.detail = resPath; }
     toast('success', `已安装 ${payload.title}`, resPath);
     await refreshLocal();
   } catch (e) {
+    const cancelled = isCancelError(e);
     const task = S.downloadTasks.find((t) => t.id === dlId);
-    if (task) { task.done = true; task.failed = true; task.statusLabel = '失败'; task.detail = String(e); }
-    toast('error', '下载失败', String(e));
+    if (task) {
+      task.done = true; task.cancelling = false; task.speedLabel = '';
+      if (cancelled) { task.cancelled = true; task.failed = false; task.statusLabel = '已取消'; task.detail = '已取消并清理临时文件'; }
+      else { task.failed = true; task.statusLabel = '失败'; task.detail = String(e); }
+    }
+    if (cancelled) toast('info', '已取消下载', payload.title);
+    else toast('error', '下载失败', String(e));
   }
   renderTopbar(); if (S.page === 'downloads') renderPage(false);
 }
@@ -4784,23 +4850,85 @@ async function runInstanceInstallTask(payload) {
   const dlId = S.nextDlId++;
   S.downloadTasks.unshift({
     id: dlId, title: `安装 ${payload.mv.id} (${payload.kind})`, subtitle: payload.loaderVersion || 'Vanilla',
-    progress: 0.18, statusLabel: '安装中', detail: '拉取核心 JSON / JAR / 库与资源索引...', done: false, failed: false,
+    progress: 0.05, statusLabel: '安装中', detail: '拉取核心 JSON / JAR / 库与资源索引...', speedLabel: '', done: false, failed: false, cancelled: false, cancelling: false,
     retryType: 'instance', retryPayload: payload,
   });
   renderTopbar();
   toast('info', `开始安装 ${payload.mv.id}`, payload.kind.toUpperCase());
   try {
-    const newId = await invoke('install_instance_cmd', payload);
+    const newId = await invoke('install_instance_cmd', { ...payload, dlId });
     const t = S.downloadTasks.find((x) => x.id === dlId);
-    if (t) { t.done = true; t.progress = 1; t.statusLabel = '已完成'; t.detail = `实例 ${newId} 安装成功`; }
+    if (t) { t.done = true; t.cancelling = false; t.progress = 1; t.speedLabel = ''; t.statusLabel = '已完成'; t.detail = `实例 ${newId} 安装成功`; }
     toast('success', '实例安装完成', newId);
     await refreshLocal();
   } catch (e) {
+    const cancelled = isCancelError(e);
     const t = S.downloadTasks.find((x) => x.id === dlId);
-    if (t) { t.done = true; t.failed = true; t.statusLabel = '失败'; t.detail = String(e); }
-    toast('error', '安装失败', String(e));
+    if (t) {
+      t.done = true; t.cancelling = false; t.speedLabel = '';
+      if (cancelled) { t.cancelled = true; t.failed = false; t.statusLabel = '已取消'; t.detail = '已取消实例安装并清理临时目录'; }
+      else { t.failed = true; t.statusLabel = '失败'; t.detail = String(e); }
+    }
+    if (cancelled) toast('info', '已取消安装', `${payload.mv.id} (${payload.kind})`);
+    else toast('error', '安装失败', String(e));
   } finally {
     S.installingVanilla = false; renderTopbar(); if (S.page === 'downloads' || S.page === 'loader-sel') renderPage(false);
+  }
+}
+
+async function runP2pDownloadTask() {
+  if (S.p2pDownloading) {
+    toast('info', '正在下载 EasyTier 核心', '点击顶栏「下载中」可查看实时进度');
+    return;
+  }
+  const dlId = S.nextDlId++;
+  S.p2pDownloading = true;
+  S.p2pDlId = dlId;
+  S.p2pDlProgress = { stage: '正在连接 GitHub / 镜像源...', percent: 5 };
+  S.downloadTasks.unshift({
+    id: dlId,
+    title: 'EasyTier P2P 联机核心',
+    subtitle: 'Windows x64 免管理员组网内核 (~8 MB)',
+    progress: 0.05,
+    statusLabel: '下载中',
+    detail: '正在查询 EasyTier 最新 Windows 核心...',
+    speedLabel: '',
+    done: false,
+    failed: false,
+    cancelled: false,
+    cancelling: false,
+    retryType: 'p2p',
+    retryPayload: { p2p: true },
+  });
+  S.statusText = '正在下载 EasyTier 联机核心...';
+  renderTopbar();
+  if (S.page === 'downloads' || (S.page === 'lab' && S.activeLabTool === 'p2p')) renderPage(false);
+  toast('info', '已加入下载队列：EasyTier 联机核心', '可在下载进度页或 P2P 面板随时查看进度或取消');
+  try {
+    const tag = await invoke('p2p_download_core_cmd', { dlId });
+    const t = S.downloadTasks.find((x) => x.id === dlId);
+    if (t) {
+      t.done = true; t.cancelling = false; t.progress = 1; t.speedLabel = ''; t.statusLabel = '已完成';
+      t.detail = `EasyTier ${tag} 已解压就绪`;
+    }
+    S.p2pStatus = await invoke('p2p_status_cmd', { queryPeers: false });
+    toast('success', `EasyTier 核心 (${tag}) 安装成功`, '现在可以免管理员创建或加入 P2P 联机房间');
+  } catch (e) {
+    const cancelled = isCancelError(e);
+    const t = S.downloadTasks.find((x) => x.id === dlId);
+    if (t) {
+      t.done = true; t.cancelling = false; t.speedLabel = '';
+      if (cancelled) { t.cancelled = true; t.failed = false; t.statusLabel = '已取消'; t.detail = '已取消并清理临时文件'; }
+      else { t.failed = true; t.statusLabel = '失败'; t.detail = String(e); }
+    }
+    if (cancelled) toast('info', '已取消 EasyTier 核心下载');
+    else toast('error', '下载 EasyTier 失败', String(e));
+  } finally {
+    S.p2pDownloading = false;
+    S.p2pDlId = null;
+    if (!S.runningPid && S.statusText.startsWith('正在下载 EasyTier')) S.statusText = '准备就绪';
+    renderTopbar();
+    if (S.page === 'downloads' || (S.page === 'lab' && S.activeLabTool === 'p2p')) renderPage(false);
   }
 }
 
@@ -4822,6 +4950,8 @@ async function runAdoptiumInstallTask(major, pendingFlight = null) {
     speedLabel: '',
     done: false,
     failed: false,
+    cancelled: false,
+    cancelling: false,
     retryType: 'java',
     retryPayload: { major },
   });
@@ -4838,6 +4968,7 @@ async function runAdoptiumInstallTask(major, pendingFlight = null) {
     const t = S.downloadTasks.find((x) => x.id === dlId);
     if (t) {
       t.done = true;
+      t.cancelling = false;
       t.progress = 1;
       t.speedLabel = '';
       t.statusLabel = '已完成';
@@ -4854,15 +4985,25 @@ async function runAdoptiumInstallTask(major, pendingFlight = null) {
       }
     }
   } catch (e) {
+    const cancelled = isCancelError(e);
     const t = S.downloadTasks.find((x) => x.id === dlId);
     if (t) {
       t.done = true;
-      t.failed = true;
+      t.cancelling = false;
       t.speedLabel = '';
-      t.statusLabel = '失败';
-      t.detail = String(e);
+      if (cancelled) {
+        t.cancelled = true;
+        t.failed = false;
+        t.statusLabel = '已取消';
+        t.detail = '已取消并清理临时文件';
+      } else {
+        t.failed = true;
+        t.statusLabel = '失败';
+        t.detail = String(e);
+      }
     }
-    toast('error', `JRE ${major} 下载失败`, String(e));
+    if (cancelled) toast('info', `已取消 JRE ${major} 下载`);
+    else toast('error', `JRE ${major} 下载失败`, String(e));
   } finally {
     S.adoptiumInstalling = null;
     S.adoptiumDlId = null;
@@ -5338,7 +5479,30 @@ async function setupListeners() {
   });
   await listen('dl-progress', ({ payload }) => {
     if (!payload) return;
-    const t = S.downloadTasks.find((x) => x.id === payload.dl_id && !x.done);
+    let t = S.downloadTasks.find((x) => x.id === payload.dl_id && !x.done);
+    let autoCreated = false;
+    if (!t && payload.auto_title) {
+      // Auto-register on-demand tasks (e.g. pre-launch missing core repair) ONLY when repair is actually needed!
+      const launchMeta = S.pendingLaunchMeta[payload.dl_id] || null;
+      t = {
+        id: payload.dl_id,
+        title: payload.auto_title,
+        subtitle: payload.auto_subtitle || '自动补全核心文件',
+        progress: 0.03,
+        statusLabel: '补全中',
+        detail: payload.stage || '正在补全核心文件...',
+        speedLabel: '',
+        done: false,
+        failed: false,
+        cancelled: false,
+        cancelling: false,
+        retryType: launchMeta ? 'launch' : null,
+        retryPayload: launchMeta,
+      };
+      S.downloadTasks.unshift(t);
+      autoCreated = true;
+      renderTopbar();
+    }
     if (!t) return;
     const tot = payload.total_bytes || 0;
     const got = payload.downloaded_bytes || 0;
@@ -5370,7 +5534,7 @@ async function setupListeners() {
       const spEl = document.getElementById(`dl-speed-${t.id}`);
       const pcEl = document.getElementById(`dl-pct-${t.id}`);
       const avgEl = document.getElementById('dl-avg-pct');
-      if (fill && det) {
+      if (!autoCreated && fill && det) {
         fill.style.width = `${pct}%`;
         det.textContent = t.detail;
         det.title = t.detail;
@@ -5390,6 +5554,16 @@ async function setupListeners() {
       const stEl = document.getElementById('java-dl-stage');
       const pcEl = document.getElementById('java-dl-pct');
       const flEl = document.getElementById('java-dl-fill');
+      if (stEl) stEl.textContent = t.detail;
+      if (pcEl) pcEl.textContent = `${pct}%`;
+      if (flEl) flEl.style.width = `${pct}%`;
+    }
+    // In-place DOM update for inline EasyTier progress strip on Lab P2P panel
+    if (t.id === S.p2pDlId) {
+      S.p2pDlProgress = { stage: t.detail, percent: pct };
+      const stEl = document.getElementById('p2p-dl-stage');
+      const pcEl = document.getElementById('p2p-dl-pct');
+      const flEl = document.getElementById('p2p-dl-fill');
       if (stEl) stEl.textContent = t.detail;
       if (pcEl) pcEl.textContent = `${pct}%`;
       if (flEl) flEl.style.width = `${pct}%`;

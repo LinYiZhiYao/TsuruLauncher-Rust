@@ -705,6 +705,7 @@ export function renderVsTabBody(S) {
                 <div class="row" style="gap:7px;flex-shrink:0">
                   <span id="java-dl-pct" class="mono" style="color:var(--accent);font-weight:700">${pct}%</span>
                   <button class="btn-ghost btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="nav" data-page="downloads">查看下载进度 →</button>
+                  <button class="btn-danger btn-sm" style="min-height:22px;padding:0 9px;font-size:11px;border-radius:999px" data-act="cancel-dl" data-val="${jt.id}" ${jt.cancelling ? 'disabled' : ''}>${jt.cancelling ? '取消中...' : '取消'}</button>
                 </div>
               </div>
               <div class="update-prog-track"><div id="java-dl-fill" class="update-prog-fill" style="width:${pct}%"></div></div>
