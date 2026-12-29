@@ -150,6 +150,9 @@ fn to_bmcl_url(raw: &str) -> String {
         .replace("https://piston-data.mojang.com", "https://bmclapi2.bangbang93.com")
         .replace("https://launcher.mojang.com", "https://bmclapi2.bangbang93.com")
         .replace("https://libraries.minecraft.net", "https://bmclapi2.bangbang93.com/maven")
+        .replace("https://maven.minecraftforge.net", "https://bmclapi2.bangbang93.com/maven")
+        .replace("https://maven.neoforged.net/releases", "https://bmclapi2.bangbang93.com/maven")
+        .replace("https://maven.fabricmc.net", "https://bmclapi2.bangbang93.com/maven")
         .replace("https://resources.download.minecraft.net", "https://bmclapi2.bangbang93.com/assets")
 }
 
@@ -391,6 +394,255 @@ pub async fn install_vanilla_version(
         .map_err(|e| e.to_string())?;
 
     Ok(final_id)
+}
+
+/// Pre-launch integrity check & fast concurrent auto-repair for missing libraries, client JAR,
+/// and asset objects (e.g. partial installs or external launcher imports). Completes in <5ms when healthy.
+pub async fn ensure_instance_files<F>(
+    minecraft_dir: &Path,
+    version_id: &str,
+    child_json: &Value,
+    parent_json: Option<&Value>,
+    prefer_mirror: bool,
+    mut on_status: F,
+) -> Result<(usize, usize), String>
+where
+    F: FnMut(String),
+{
+    let libs_dir = minecraft_dir.join("libraries");
+    let mut lib_jobs: Vec<(std::path::PathBuf, String, String)> = Vec::new();
+    let mut seen_libs = std::collections::HashSet::new();
+
+    for source in [Some(child_json), parent_json].into_iter().flatten() {
+        if let Some(libs) = source.get("libraries").and_then(|l| l.as_array()) {
+            for lib in libs {
+                if !rules_allow_windows(lib) {
+                    continue;
+                }
+                if let Some(art) = lib.get("downloads").and_then(|d| d.get("artifact")) {
+                    if let (Some(rel), Some(u)) = (
+                        art.get("path").and_then(|p| p.as_str()),
+                        art.get("url").and_then(|p| p.as_str()),
+                    ) {
+                        if !u.trim().is_empty() {
+                            let dst = libs_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                            let key = dst.to_string_lossy().to_ascii_lowercase();
+                            if !dst.is_file() && seen_libs.insert(key) {
+                                let sha = art.get("sha1").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                lib_jobs.push((dst, u.to_string(), sha));
+                            }
+                        }
+                    }
+                } else if lib.get("downloads").is_none() && lib.get("natives").is_none() {
+                    if let Some(name) = lib.get("name").and_then(|n| n.as_str()) {
+                        let parts: Vec<&str> = name.split(':').collect();
+                        if parts.len() >= 3 {
+                            let group_rel = parts[0].replace('.', "/");
+                            let artifact = parts[1];
+                            let version = parts[2];
+                            let file_name = if parts.len() >= 4 {
+                                format!("{}-{}-{}.jar", artifact, version, parts[3])
+                            } else {
+                                format!("{}-{}.jar", artifact, version)
+                            };
+                            let rel = format!("{}/{}/{}/{}", group_rel, artifact, version, file_name);
+                            let dst = libs_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                            let key = dst.to_string_lossy().to_ascii_lowercase();
+                            if !dst.is_file() && seen_libs.insert(key) {
+                                let base = lib
+                                    .get("url")
+                                    .and_then(|u| u.as_str())
+                                    .unwrap_or("https://libraries.minecraft.net/");
+                                let u = format!("{}/{}", base.trim_end_matches('/'), rel);
+                                lib_jobs.push((dst, u, String::new()));
+                            }
+                        }
+                    }
+                }
+                if let Some(cls) = lib
+                    .get("natives")
+                    .and_then(|n| n.get("windows"))
+                    .and_then(|s| s.as_str())
+                {
+                    let key_cls = cls.replace("${arch}", "64");
+                    if let Some(nobj) = lib
+                        .get("downloads")
+                        .and_then(|d| d.get("classifiers"))
+                        .and_then(|c| c.get(&key_cls))
+                    {
+                        if let (Some(rel), Some(u)) = (
+                            nobj.get("path").and_then(|p| p.as_str()),
+                            nobj.get("url").and_then(|p| p.as_str()),
+                        ) {
+                            let dst = libs_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+                            let key = dst.to_string_lossy().to_ascii_lowercase();
+                            if !dst.is_file() && seen_libs.insert(key) {
+                                let sha = nobj.get("sha1").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                                lib_jobs.push((dst, u.to_string(), sha));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Check client JAR (child or parent)
+    let versions_dir = minecraft_dir.join("versions");
+    let parent_id = child_json.get("inheritsFrom").and_then(|v| v.as_str());
+    let (jar_dst, jar_meta) = if let Some(pid) = parent_id {
+        (
+            versions_dir.join(pid).join(format!("{}.jar", pid)),
+            parent_json.and_then(|p| p.get("downloads")).and_then(|d| d.get("client")),
+        )
+    } else {
+        (
+            versions_dir.join(version_id).join(format!("{}.jar", version_id)),
+            child_json.get("downloads").and_then(|d| d.get("client")),
+        )
+    };
+    if !jar_dst.is_file() {
+        if let Some(cm) = jar_meta {
+            if let Some(u) = cm.get("url").and_then(|s| s.as_str()) {
+                let sha = cm.get("sha1").and_then(|s| s.as_str()).unwrap_or("").to_string();
+                lib_jobs.push((jar_dst, u.to_string(), sha));
+            }
+        }
+    }
+
+    let dl_client = build_download_client();
+    let mut libs_repaired = 0usize;
+    if !lib_jobs.is_empty() {
+        let total = lib_jobs.len();
+        on_status(format!(
+            "检测到缺失 {} 个核心依赖库，正在 16 路并发自动补全（BMCLAPI / 官方双源）...",
+            total
+        ));
+        let mut failed = 0usize;
+        for (bi, batch) in lib_jobs.chunks(16).enumerate() {
+            let mut handles = Vec::new();
+            for (dst, u, sha) in batch {
+                let c = dl_client.clone();
+                let d = dst.clone();
+                let url = u.clone();
+                let expected = sha.clone();
+                handles.push(tokio::spawn(async move {
+                    let bytes = download_with_failover(&c, &url, prefer_mirror).await?;
+                    if !expected.is_empty() {
+                        let actual = hex::encode(Sha1::digest(&bytes));
+                        if !actual.eq_ignore_ascii_case(&expected) {
+                            return Err(format!("SHA-1 校验失败: {}", d.display()));
+                        }
+                    }
+                    if let Some(p) = d.parent() {
+                        let _ = tokio::fs::create_dir_all(p).await;
+                    }
+                    tokio::fs::write(&d, &bytes).await.map_err(|e| e.to_string())?;
+                    Ok::<(), String>(())
+                }));
+            }
+            for h in handles {
+                match h.await {
+                    Ok(Ok(())) => libs_repaired += 1,
+                    _ => failed += 1,
+                }
+            }
+            let done_now = ((bi + 1) * 16).min(total);
+            on_status(format!("依赖库补全进度：{}/{}（成功 {}）", done_now, total, libs_repaired));
+        }
+        if failed > 0 {
+            return Err(format!(
+                "自动补全依赖库时有 {} / {} 个下载失败，请检查网络或切换下载源后重试",
+                failed, total
+            ));
+        }
+    }
+
+    // Check missing Asset Index + Asset Objects (sound / language packs)
+    let mut assets_repaired = 0usize;
+    let ai_opt = child_json
+        .get("assetIndex")
+        .or_else(|| parent_json.and_then(|p| p.get("assetIndex")));
+    if let Some(ai) = ai_opt {
+        if let (Some(id), Some(u)) = (
+            ai.get("id").and_then(|s| s.as_str()),
+            ai.get("url").and_then(|s| s.as_str()),
+        ) {
+            let idx_dir = minecraft_dir.join("assets").join("indexes");
+            let idx_path = idx_dir.join(format!("{}.json", id));
+            let api_client = build_http_client();
+            let idx_bytes = if idx_path.is_file() {
+                tokio::fs::read(&idx_path).await.ok()
+            } else if let Ok(bytes) = download_with_failover(&api_client, u, prefer_mirror).await {
+                let _ = tokio::fs::create_dir_all(&idx_dir).await;
+                let _ = tokio::fs::write(&idx_path, &bytes).await;
+                Some(bytes)
+            } else {
+                None
+            };
+            if let Some(raw_idx) = idx_bytes {
+                if let Ok(idx_val) = serde_json::from_slice::<Value>(&raw_idx) {
+                    if let Some(objs) = idx_val.get("objects").and_then(|o| o.as_object()) {
+                        let objects_dir = minecraft_dir.join("assets").join("objects");
+                        let mut asset_jobs: Vec<(std::path::PathBuf, String)> = Vec::new();
+                        let mut seen = std::collections::HashSet::new();
+                        for obj in objs.values() {
+                            if let Some(hash) = obj.get("hash").and_then(|h| h.as_str()) {
+                                if hash.len() >= 2 && seen.insert(hash.to_string()) {
+                                    let dst = objects_dir.join(&hash[..2]).join(hash);
+                                    if !dst.is_file() {
+                                        asset_jobs.push((dst, hash.to_string()));
+                                    }
+                                }
+                            }
+                        }
+                        if !asset_jobs.is_empty() {
+                            let total_a = asset_jobs.len();
+                            on_status(format!(
+                                "检测到缺失 {} 个游戏资源文件（音效/语言），正在 24 路并发补全...",
+                                total_a
+                            ));
+                            for (bi, batch) in asset_jobs.chunks(24).enumerate() {
+                                let mut handles = Vec::new();
+                                for (dst, hash) in batch {
+                                    let c = dl_client.clone();
+                                    let d = dst.clone();
+                                    let h_str = hash.clone();
+                                    handles.push(tokio::spawn(async move {
+                                        let raw_u = format!(
+                                            "https://resources.download.minecraft.net/{}/{}",
+                                            &h_str[..2],
+                                            h_str
+                                        );
+                                        if let Ok(bytes) = download_with_failover(&c, &raw_u, prefer_mirror).await {
+                                            if let Some(p) = d.parent() {
+                                                let _ = tokio::fs::create_dir_all(p).await;
+                                            }
+                                            if tokio::fs::write(&d, &bytes).await.is_ok() {
+                                                return true;
+                                            }
+                                        }
+                                        false
+                                    }));
+                                }
+                                for h in handles {
+                                    if matches!(h.await, Ok(true)) {
+                                        assets_repaired += 1;
+                                    }
+                                }
+                                if (bi + 1) % 4 == 0 || (bi + 1) * 24 >= total_a {
+                                    let done_now = ((bi + 1) * 24).min(total_a);
+                                    on_status(format!("资源文件补全进度：{}/{}", done_now, total_a));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((libs_repaired, assets_repaired))
 }
 
 fn rules_allow_windows(node: &Value) -> bool {

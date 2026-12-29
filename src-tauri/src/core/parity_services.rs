@@ -173,34 +173,71 @@ pub async fn test_yggdrasil_server(raw_url: &str) -> Result<String, String> {
     Ok(format!("连接成功！服务器：{}", name))
 }
 
-/// Downloads and extracts Adoptium Temurin OpenJDK JRE (8 / 17 / 21 / 25) into `%APPDATA%\TsuruLauncher\runtime\jre-<major>` (1:1 with `JavaRuntimeService.cs`)!
+/// Downloads and extracts Adoptium Temurin OpenJDK JRE (8 / 17 / 21 / 25) into `%APPDATA%\TsuruLauncher\runtime\jre-<major>`
+/// with GitHub CN proxy fallback so Adoptium downloads never hang in China!
 pub async fn download_adoptium_java(major: u32) -> Result<PathBuf, String> {
-    let url = format!(
-        "https://api.adoptium.net/v3/binary/latest/{}/ga/windows/x64/jre/hotspot/normal/eclipse",
-        major
-    );
-    let client = reqwest::Client::builder()
+    let api_client = build_http_client();
+    let dl_client = reqwest::Client::builder()
         .user_agent("TsuruLauncher-Rust/2.0.0")
+        .connect_timeout(std::time::Duration::from_secs(12))
         .timeout(std::time::Duration::from_secs(300))
         .build()
-        .unwrap_or_else(|_| build_http_client());
+        .unwrap_or_else(|_| build_download_client());
 
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| format!("下载 Adoptium JRE {} 失败: {}", major, e))?;
-    if !resp.status().is_success() {
-        return Err(format!("Adoptium 返回 HTTP {}（可能暂未发布 Java {} JRE）", resp.status().as_u16(), major));
+    // Resolve direct package URL via Adoptium metadata API so we can also offer gh-proxy CN mirrors
+    let mut candidate_urls: Vec<String> = Vec::new();
+    let meta_url = format!(
+        "https://api.adoptium.net/v3/assets/latest/{}/hotspot?architecture=x64&image_type=jre&os=windows",
+        major
+    );
+    if let Ok(resp) = api_client.get(&meta_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(arr) = resp.json::<Vec<Value>>().await {
+                if let Some(link) = arr
+                    .first()
+                    .and_then(|x| x.get("binary"))
+                    .and_then(|b| b.get("package"))
+                    .and_then(|p| p.get("link"))
+                    .and_then(|s| s.as_str())
+                {
+                    candidate_urls.push(link.to_string());
+                    if link.contains("github.com/") {
+                        candidate_urls.push(format!("https://gh-proxy.com/{}", link));
+                        candidate_urls.push(format!("https://mirror.ghproxy.com/{}", link));
+                    }
+                }
+            }
+        }
     }
-    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    candidate_urls.push(format!(
+        "https://api.adoptium.net/v3/binary/latest/{}/ga/windows/x64/jre/hotspot/normal/eclipse",
+        major
+    ));
+
+    let mut bytes_opt: Option<Vec<u8>> = None;
+    let mut last_err = String::new();
+    for url in &candidate_urls {
+        match dl_client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => match resp.bytes().await {
+                Ok(b) if b.len() > 5_000_000 => {
+                    bytes_opt = Some(b.to_vec());
+                    break;
+                }
+                Ok(b) => last_err = format!("下载内容过小 ({} bytes)", b.len()),
+                Err(e) => last_err = e.to_string(),
+            },
+            Ok(resp) => last_err = format!("HTTP {}", resp.status().as_u16()),
+            Err(e) => last_err = e.to_string(),
+        }
+    }
+    let bytes = bytes_opt.ok_or_else(|| format!("下载 Adoptium JRE {} 失败: {}", major, last_err))?;
 
     let runtime_root = tsuru_appdata_dir().join("runtime").join(format!("jre-{}", major));
     tokio::task::spawn_blocking(move || -> Result<PathBuf, String> {
-        let _ = fs::remove_dir_all(&runtime_root);
-        fs::create_dir_all(&runtime_root).map_err(|e| e.to_string())?;
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor).map_err(|e| format!("解压 JDK ZIP 失败: {}", e))?;
+        let _ = fs::remove_dir_all(&runtime_root);
+        fs::create_dir_all(&runtime_root).map_err(|e| e.to_string())?;
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
             let name = entry.name().to_string();

@@ -30,7 +30,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 | **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
 | **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~5.4 MB**（复用系统 WebView2） |
 | **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
-| **最新版本** | `v1.2.0` | **`v2.0.0`（Rust 旗舰迭代版）** |
+| **最新版本** | `v1.2.0` | **`v2.0.1`（Rust 旗舰稳定版）** |
 | **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
 
 ---
@@ -134,8 +134,8 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 | 文件 | 说明 |
 |------|------|
-| `Tsuru-Launcher-Rust-Setup-v2.0.0.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
-| `Tsuru-Rust-v2.0.0.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
+| `Tsuru-Launcher-Rust-Setup-v2.0.1.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
+| `Tsuru-Rust-v2.0.1.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
 | `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
 
 **运行要求**：Windows 10 / 11（64 位），系统自带 Microsoft Edge WebView2 运行时（Windows 11 已预装；Windows 10 若缺失可从 [Microsoft 官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。
@@ -200,6 +200,13 @@ TsuruLauncher-Rust/
 ```
 
 ## 版本历史
+
+### v2.0.1 — 启动卡死根治 + Java 25 兼容引擎 + 缺失依赖库自动补全热修
+
+- **彻底根治「点击启动游戏 UI 卡死」死循环 Bug**：修复 `toast()` 在连续弹出 ≥4 条通知时 `while (stack.children.length >= 4) dismissToastNode(...)` 因退场动画 190ms 异步移除导致主线程 100% 死锁卡死的致命 Bug；同时为「开始游戏」加装防重入启动锁 `S.launching` 与已退出 PID 追踪集合，杜绝双击并发拉起双进程与顶栏永久卡在「正在运行」。
+- **智能 Java 版本兼容性校验（根治 MC 26.4+ `UseCompactObjectHeaders` 与 MC 1.8.9 误选 Java 21）**：前后端统一按 `required_java` 严格校核版本兼容性（MC 26.4+ 强制 Java 25+，MC ≤ 1.16.5 匹配 Java 8~17），自定义路径不兼容时自动回退至兼容运行时或由 Flight Check 弹窗提供「一键安装 Adoptium JRE 25」（内置国内 `gh-proxy` 加速兜底），安装完成后自动续跑预检。
+- **启动前缺失依赖库与资源自动 16/24 路并发补全**：自动检测并补齐父/子版本缺失的 Windows 依赖库、客户端 JAR 与音效/语言资源（健康实例 `<5ms` 零开销），实时在启动日志台输出补全进度；自动创建 MC 26.4+ 所需的 `natives-rs/{java,jna,lwjgl,netty}` 子目录，并按 Maven `group:artifact[:classifier]` 去重类路径消除 Forge/Vanilla 模块冲突。
+- **启动提速与日志流优化**：停止递归扫描 `C:\Program Files\Microsoft` 全目录（仅检索 JDK/JRE 目录）、Java 探测改为多线程并行 + 60s 内存缓存、`launch_instance` 同步 I/O 全移入 `spawn_blocking`、启动日志改用单句柄 `BufWriter` 杜绝逐行开关文件卡顿；**26 项 Rust 单元测试全部 0 警告通过**。
 
 ### v2.0.0 — Rust + Tauri v2 旗舰大版本（32 大创新功能 + 全库安全加固 + 24 项单元测试）
 

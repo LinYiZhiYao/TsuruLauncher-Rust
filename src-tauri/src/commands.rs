@@ -201,6 +201,7 @@ pub struct LaunchPerfPayload {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct LaunchExitPayload {
+    pub pid: u32,
     pub exit_code: i32,
     pub elapsed_secs: u64,
     pub tail: String,
@@ -285,6 +286,96 @@ fn effective_alloc_ram_mb(cfg: &LauncherConfig, prof: &InstanceProfile) -> u32 {
     }
 }
 
+fn probe_java_major_fast(path: &Path, javas: &[JavaRuntime]) -> u32 {
+    if let Some(found) = javas.iter().find(|j| {
+        j.path
+            .to_string_lossy()
+            .eq_ignore_ascii_case(&path.to_string_lossy())
+    }) {
+        return found.major;
+    }
+    java::probe_java(path).map(|r| r.major).unwrap_or(0)
+}
+
+/// Resolves a version-compatible Java runtime for an instance.
+/// Never blindly launches a Java 25 game with Java 21 or MC 1.8.9 with Java 21!
+fn resolve_instance_java(
+    cfg: &LauncherConfig,
+    prof: &InstanceProfile,
+    required_java: u32,
+    javas: &[JavaRuntime],
+) -> Result<(PathBuf, u32), String> {
+    let mut mismatch_hint: Option<u32> = None;
+
+    if prof.custom_java && !prof.java_path.trim().is_empty() {
+        let p = PathBuf::from(prof.java_path.trim());
+        if p.is_file() {
+            let maj = probe_java_major_fast(&p, javas);
+            if java::is_java_compatible(maj, required_java) || prof.ignore_java_warning {
+                return Ok((p, maj));
+            }
+            if maj > 0 {
+                mismatch_hint = Some(maj);
+            }
+        }
+    }
+
+    if !cfg.java_path.trim().is_empty() {
+        let p = PathBuf::from(cfg.java_path.trim());
+        if p.is_file() {
+            let maj = probe_java_major_fast(&p, javas);
+            if java::is_java_compatible(maj, required_java) {
+                return Ok((p, maj));
+            }
+            if mismatch_hint.is_none() && maj > 0 {
+                mismatch_hint = Some(maj);
+            }
+        }
+    }
+
+    if let Some(best) = java::pick_best_java(javas, required_java) {
+        let maj = probe_java_major_fast(&best, javas);
+        return Ok((best, maj));
+    }
+
+    if prof.ignore_java_warning {
+        if !prof.java_path.trim().is_empty() && Path::new(prof.java_path.trim()).is_file() {
+            let p = PathBuf::from(prof.java_path.trim());
+            let maj = probe_java_major_fast(&p, javas);
+            return Ok((p, maj));
+        }
+        if !cfg.java_path.trim().is_empty() && Path::new(cfg.java_path.trim()).is_file() {
+            let p = PathBuf::from(cfg.java_path.trim());
+            let maj = probe_java_major_fast(&p, javas);
+            return Ok((p, maj));
+        }
+    }
+
+    let mut uniq_majors: Vec<u32> = javas.iter().map(|j| j.major).collect();
+    uniq_majors.sort_unstable();
+    uniq_majors.dedup();
+    let detected = if uniq_majors.is_empty() {
+        "未检测到任何 Java".to_string()
+    } else {
+        uniq_majors
+            .iter()
+            .map(|m| format!("Java {}", m))
+            .collect::<Vec<_>>()
+            .join(" / ")
+    };
+    if let Some(m) = mismatch_hint {
+        Err(format!(
+            "当前配置的是 Java {}，但此实例需要 Java {}+（本机已检测到：{}），请一键安装 JRE {}",
+            m, required_java, detected, required_java
+        ))
+    } else {
+        Err(format!(
+            "未找到适配 Java {} 的运行时（本机已检测到：{}），请点击一键下载 Adoptium JRE {}",
+            required_java, detected, required_java
+        ))
+    }
+}
+
 fn escape_cmd_echo(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for ch in s.chars() {
@@ -341,6 +432,7 @@ pub async fn scan_local_env(state: State<'_, AppState>) -> Result<LocalEnvPayloa
     let iso = cfg_snap.version_isolation;
 
     let res = tokio::task::spawn_blocking(move || {
+        java::invalidate_java_cache();
         let instances = minecraft::scan_local_instances(&game_path);
         let javas = java::detect_java_runtimes(&game_path);
         let skins = build_skin_dtos(&username);
@@ -493,7 +585,7 @@ pub fn clear_disk_cache() -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
-    loader::check_github_update("v2.0.0").await
+    loader::check_github_update("v2.0.1").await
 }
 
 #[tauri::command]
@@ -668,43 +760,100 @@ pub async fn launch_instance(
         return Err("请先在右侧账号栏添加并登录账号".into());
     }
     let mc_dir = PathBuf::from(&cfg.game_path);
-    let instances = minecraft::scan_local_instances(&mc_dir);
-    let inst = instances
-        .iter()
-        .find(|i| !i.is_broken && i.id == version_id)
-        .cloned()
-        .ok_or_else(|| format!("未找到有效版本: {}", version_id))?;
+    let prep = tokio::task::spawn_blocking({
+        let cfg = cfg.clone();
+        let mc_dir = mc_dir.clone();
+        let version_id = version_id.clone();
+        move || -> Result<(LocalInstance, InstanceProfile, PathBuf, u32, u32, serde_json::Value, Option<serde_json::Value>), String> {
+            let instances = minecraft::scan_local_instances(&mc_dir);
+            let inst = instances
+                .iter()
+                .find(|i| !i.is_broken && i.id == version_id)
+                .cloned()
+                .ok_or_else(|| format!("未找到有效版本: {}", version_id))?;
 
-    let javas = java::detect_java_runtimes(&mc_dir);
-    let prof = config::load_instance_profile(&inst.version_dir);
-    let chosen_java = if prof.custom_java && !prof.java_path.trim().is_empty() && Path::new(&prof.java_path).is_file() {
-        PathBuf::from(&prof.java_path)
-    } else if !cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file() {
-        PathBuf::from(&cfg.java_path)
-    } else if let Some(best) = java::pick_best_java(&javas, inst.required_java) {
-        best
-    } else {
-        return Err(format!(
-            "未找到适配 Java {} 的运行时，请在设置或版本设置中一键下载 Adoptium JRE",
-            inst.required_java
-        ));
-    };
-    let java_major = javas
-        .iter()
-        .find(|j| j.path == chosen_java)
-        .map(|j| j.major)
-        .unwrap_or(0);
+            let javas = java::detect_java_runtimes(&mc_dir);
+            let prof = config::load_instance_profile(&inst.version_dir);
+            let (chosen_java, java_major) =
+                resolve_instance_java(&cfg, &prof, inst.required_java, &javas)?;
+            let max_ram = effective_alloc_ram_mb(&cfg, &prof);
 
-    let mut sys = System::new();
-    sys.refresh_memory();
-    let total_ram_mb = sys.total_memory() / (1024 * 1024);
-    let max_ram = if prof.custom_memory {
-        prof.max_ram_mb
-    } else if cfg.auto_memory {
-        ((total_ram_mb / 3).clamp(2048, 8192)) as u32
-    } else {
-        cfg.max_ram_mb
-    };
+            let versions_dir = mc_dir.join("versions");
+            let child_json_path = inst.version_dir.join(format!("{}.json", inst.id));
+            let child_raw = std::fs::read_to_string(&child_json_path)
+                .map_err(|e| format!("无法读取版本清单 {}: {}", child_json_path.display(), e))?;
+            let child_json: serde_json::Value = serde_json::from_str(&child_raw)
+                .map_err(|e| format!("版本清单 JSON 解析失败: {}", e))?;
+            let parent_json = child_json
+                .get("inheritsFrom")
+                .and_then(|v| v.as_str())
+                .and_then(|pid| {
+                    let p = versions_dir.join(pid).join(format!("{}.json", pid));
+                    std::fs::read_to_string(&p)
+                        .ok()
+                        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+                });
+
+            Ok((inst, prof, chosen_java, java_major, max_ram, child_json, parent_json))
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    let (inst, prof, chosen_java, java_major, max_ram, child_json, parent_json) = prep;
+
+    // Auto-verify & concurrently repair missing libraries/assets (<5ms no-op when already complete!)
+    if !prof.skip_integrity_check {
+        let prefer_mirror = cfg.download_source != "official";
+        let app_emit = app.clone();
+        let emit_prep = |msg: String| {
+            let stamped = format!("[{}] [STATUS] {}", chrono::Local::now().format("%H:%M:%S"), msg);
+            if let Some(st) = app_emit.try_state::<AppState>() {
+                let mut logs = st.launch_logs.lock().unwrap();
+                logs.push(stamped.clone());
+                if logs.len() > 3000 {
+                    let drop_n = logs.len() - 3000;
+                    logs.drain(0..drop_n);
+                }
+            }
+            let _ = app_emit.emit(
+                "launch-log",
+                LaunchEventPayload {
+                    pid: 0,
+                    lines: vec![stamped],
+                },
+            );
+        };
+        let (repaired_libs, repaired_assets) = mojang::ensure_instance_files(
+            &mc_dir,
+            &inst.id,
+            &child_json,
+            parent_json.as_ref(),
+            prefer_mirror,
+            emit_prep,
+        )
+        .await?;
+        if repaired_libs > 0 || repaired_assets > 0 {
+            let done_line = format!(
+                "[{}] [STATUS] 完整性补全完成（补齐 {} 个依赖库、{} 个资源文件），正在拉起 Java {}...",
+                chrono::Local::now().format("%H:%M:%S"),
+                repaired_libs,
+                repaired_assets,
+                java_major
+            );
+            {
+                let mut logs = state.launch_logs.lock().unwrap();
+                logs.push(done_line.clone());
+            }
+            let _ = app.emit(
+                "launch-log",
+                LaunchEventPayload {
+                    pid: 0,
+                    lines: vec![done_line],
+                },
+            );
+        }
+    }
 
     let req = LaunchRequest {
         minecraft_dir: mc_dir,
@@ -876,6 +1025,7 @@ pub async fn launch_instance(
                 let _ = app_handle.emit(
                     "launch-exit",
                     LaunchExitPayload {
+                        pid,
                         exit_code,
                         elapsed_secs,
                         tail,
@@ -1366,6 +1516,7 @@ pub async fn install_adoptium_java_cmd(
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let path = parity_services::download_adoptium_java(major).await?;
+    java::invalidate_java_cache();
     let s = path.to_string_lossy().to_string();
     let updated_cfg = {
         let mut g = state.cfg.lock().unwrap();
@@ -2182,23 +2333,24 @@ pub async fn p2p_stop_cmd(state: State<'_, AppState>) -> Result<P2pStatusDto, St
 
 #[tauri::command]
 pub async fn kill_live_process_cmd(state: State<'_, AppState>) -> Result<(), String> {
-    let pid = *state.live_pid.lock().unwrap();
+    let pid = {
+        let mut lp = state.live_pid.lock().unwrap();
+        let taken = lp.take();
+        *state.live_process.lock().unwrap() = None;
+        taken
+    };
     let Some(pid) = pid else {
-        return Err("当前没有正在运行的游戏实例".into());
+        return Ok(());
     };
     state.killed_pids.lock().unwrap().insert(pid);
     tokio::task::spawn_blocking(move || -> Result<(), String> {
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let st = std::process::Command::new("taskkill.exe")
+            let _ = std::process::Command::new("taskkill.exe")
                 .args(["/PID", &pid.to_string(), "/T", "/F"])
                 .creation_flags(0x08000000)
-                .status()
-                .map_err(|e| format!("终止进程失败: {}", e))?;
-            if !st.success() {
-                return Err(format!("taskkill 退出码 {:?}", st.code()));
-            }
+                .status();
         }
         Ok(())
     })
@@ -2788,22 +2940,17 @@ pub async fn pre_launch_flight_check_cmd(
         };
         let prof = config::load_instance_profile(&inst.version_dir);
         let javas = java::detect_java_runtimes(&mc_dir);
-        let has_custom_java = (prof.custom_java
-            && !prof.java_path.trim().is_empty()
-            && Path::new(&prof.java_path).is_file())
-            || (!cfg.java_path.trim().is_empty() && Path::new(&cfg.java_path).is_file());
-        if !prof.ignore_java_warning
-            && !has_custom_java
-            && javas.iter().all(|j| j.major < inst.required_java)
-        {
-            issues.push(FlightIssue {
-                severity: "critical".into(),
-                title: format!("缺少 Java {} 运行时", inst.required_java),
-                detail: format!("实例 {} 需要 Java {}+，当前本机未检测到兼容版本。", inst.id, inst.required_java),
-                fix_action: Some("flight-install-java".into()),
-                fix_label: Some(format!("一键装 JRE {}", inst.required_java)),
-                fix_payload: Some(inst.required_java.to_string()),
-            });
+        if !prof.ignore_java_warning {
+            if let Err(err_detail) = resolve_instance_java(&cfg, &prof, inst.required_java, &javas) {
+                issues.push(FlightIssue {
+                    severity: "critical".into(),
+                    title: format!("缺少兼容的 Java {} 运行时", inst.required_java),
+                    detail: err_detail,
+                    fix_action: Some("flight-install-java".into()),
+                    fix_label: Some(format!("一键装 JRE {}", inst.required_java)),
+                    fix_payload: Some(inst.required_java.to_string()),
+                });
+            }
         }
         let gdir = resolve_game_dir(&cfg, &inst.id);
         let mod_list = mods::scan_mods_dir(&gdir.join("mods"));

@@ -80,6 +80,7 @@ const S = {
   homeEditMode: false,
   homeUndoStack: [],
   statusText: '准备就绪',
+  launching: false,
   runningPid: null,
   livePerf: null,
   launchLogs: [],
@@ -89,7 +90,7 @@ const S = {
 
   accountDropdownOpen: false,
   notifOpen: false,
-  notifications: ['Tsuru Launcher v2.0.0 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
+  notifications: ['Tsuru Launcher v2.0.1 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
   unreadNotifs: true,
   paletteOpen: false,
   paletteQuery: '',
@@ -348,6 +349,7 @@ let crashSeq = 0;
 let seedSeq = 0;
 let p2pPrevSeq = 0;
 let sharePrevSeq = 0;
+const exitedPids = new Set();
 
 // 0ms In-Memory LRU Cache (5 min TTL) for Resource Search & Detail Pages!
 const RES_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -410,7 +412,14 @@ function toast(kind, title, detail = '') {
 
   const stack = document.getElementById('toast-stack');
   if (!stack) return;
-  while (stack.children.length >= 4) dismissToastNode(stack.firstElementChild);
+  // Filter non-exiting nodes only — dismissToastNode removes asynchronously after 190ms,
+  // so looping on `stack.children.length` caused an infinite main-thread freeze under toast bursts!
+  const activeToasts = Array.from(stack.children).filter((el) => el.dataset.exiting !== '1');
+  while (activeToasts.length >= 4) {
+    const oldest = activeToasts.shift();
+    if (oldest) dismissToastNode(oldest);
+  }
+  while (stack.children.length >= 8) stack.firstElementChild.remove();
 
   const dotMap = { success: 'var(--success)', error: 'var(--danger)', warn: 'var(--warning)', info: 'var(--accent)' };
   const node = document.createElement('div');
@@ -475,7 +484,7 @@ function renderTopbar() {
     <div class="brand-group" data-tauri-drag-region>
       <span style="color:var(--accent);display:flex">${icon('logo', 19)}</span>
       <span class="brand-name">Tsuru Launcher</span>
-      <span class="badge-accent">v2.0.0</span>
+      <span class="badge-accent">v2.0.1</span>
       <div class="history-pill">
         <button class="chrome-btn ${canBack ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-back" title="后退 (Alt+←)">${icon('arrowLeft', 13)}</button>
         <button class="chrome-btn ${canFwd ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-fwd" title="前进 (Alt+→)">${icon('arrowRight', 13)}</button>
@@ -2167,37 +2176,61 @@ async function fetchWizardLoaders(mcVer, kind) {
 }
 
 async function launchById(id, quickPlayServer = null, quickPlayWorld = null, skipFlightCheck = false) {
-  if (!skipFlightCheck) {
-    try {
-      const check = await invoke('pre_launch_flight_check_cmd', { instanceId: id });
-      if (check && !check.can_launch_clean) {
-        S.flightPending = { id, quickPlayServer, quickPlayWorld };
-        openModal({ type: 'flight-check', width: '560px', report: check });
-        return;
-      }
-      const warn = check?.issues?.find((x) => x.severity === 'warn');
-      if (warn) toast('warn', warn.title, warn.detail);
-    } catch (_) {}
+  if (S.launching) return;
+  if (S.runningPid) {
+    toast('warn', `已有实例正在运行 (PID ${S.runningPid})`, '请先退出或点击顶栏「强杀」后再启动新实例');
+    await navigate('logs');
+    return;
   }
-  S.statusText = quickPlayWorld ? `正在直进世界 ${quickPlayWorld}...` : `正在启动 ${id}...`;
+  S.launching = true;
+  S.statusText = `正在预检 ${id}...`;
   renderTopbar();
-  toast('info', quickPlayWorld ? `正在直进存档「${quickPlayWorld}」` : `正在启动 ${id}`, '正在校验账户令牌、依赖库与原生 DLL...');
-  if (S.cfg.show_launch_log_on_start) await navigate('logs');
   try {
-    const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer, quickPlayWorld });
-    S.runningPid = pid;
-    S.statusText = `正在运行 (PID ${pid})`;
-    toast('success', `游戏已启动 (PID ${pid})`, id);
-    renderTopbar();
-  } catch (e) {
-    S.statusText = '启动失败';
-    S.launchLogs.push(`[ERROR] ${e}`);
-    toast('error', '启动失败', String(e));
-    renderTopbar();
-    if (S.page === 'logs') {
-      const box = document.getElementById('live-log-box');
-      if (box) { box.innerHTML = renderLaunchLogLines(S); box.scrollTop = box.scrollHeight; }
+    if (!skipFlightCheck) {
+      try {
+        const check = await invoke('pre_launch_flight_check_cmd', { instanceId: id });
+        if (check && !check.can_launch_clean) {
+          S.flightPending = { id, quickPlayServer, quickPlayWorld };
+          S.statusText = '启动前预检拦截';
+          openModal({ type: 'flight-check', width: '560px', report: check });
+          return;
+        }
+        const warn = check?.issues?.find((x) => x.severity === 'warn');
+        if (warn) toast('warn', warn.title, warn.detail);
+      } catch (_) {}
     }
+    S.statusText = quickPlayWorld ? `正在直进世界 ${quickPlayWorld}...` : `正在启动 ${id}...`;
+    renderTopbar();
+    toast('info', quickPlayWorld ? `正在直进存档「${quickPlayWorld}」` : `正在启动 ${id}`, '正在校验账户令牌、Java 版本、缺失依赖库与原生 DLL...');
+    if (S.cfg.show_launch_log_on_start) await navigate('logs');
+    try {
+      const [pid] = await invoke('launch_instance', { versionId: id, quickPlayServer, quickPlayWorld });
+      if (!exitedPids.has(pid)) {
+        S.runningPid = pid;
+        S.statusText = `正在运行 (PID ${pid})`;
+        toast('success', `游戏已启动 (PID ${pid})`, id);
+      }
+      renderTopbar();
+      if (S.page === 'logs') {
+        const pidEl = document.getElementById('log-pid-badge');
+        if (pidEl) pidEl.textContent = S.runningPid ? `PID ${S.runningPid}` : 'IDLE';
+      }
+    } catch (e) {
+      S.statusText = '启动失败';
+      S.launchLogs.push(`[ERROR] ${e}`);
+      toast('error', '启动失败', String(e));
+      renderTopbar();
+      if (S.page === 'logs') {
+        const box = document.getElementById('live-log-box');
+        if (box) { box.innerHTML = renderLaunchLogLines(S); box.scrollTop = box.scrollHeight; }
+        const pidEl = document.getElementById('log-pid-badge');
+        if (pidEl) pidEl.textContent = 'IDLE';
+      }
+    }
+  } finally {
+    S.launching = false;
+    if (!S.runningPid && S.statusText.startsWith('正在')) S.statusText = '准备就绪';
+    renderTopbar();
   }
 }
 
@@ -3958,13 +3991,27 @@ document.addEventListener('click', async (ev) => {
       break;
     case 'flight-install-java': {
       const major = Number(val) || 21;
+      if (S.adoptiumInstalling) return;
+      S.adoptiumInstalling = major;
+      const pend = S.flightPending;
       closeModal();
-      toast('info', `正在下载 Adoptium Temurin JRE ${major}...`);
+      S.statusText = `正在下载 Adoptium JRE ${major}...`;
+      renderTopbar();
+      toast('info', `正在下载 Adoptium Temurin JRE ${major} (~45 MB)...`, '下载并解压完成后将自动就绪');
       try {
         const p = await invoke('install_adoptium_java_cmd', { major });
         toast('success', `JRE ${major} 安装成功`, p);
         await refreshLocal();
+        if (pend) {
+          const check = await invoke('pre_launch_flight_check_cmd', { instanceId: pend.id }).catch(() => null);
+          if (check?.can_launch_clean) {
+            launchById(pend.id, pend.quickPlayServer, pend.quickPlayWorld, true);
+          } else if (check) {
+            openModal({ type: 'flight-check', width: '560px', report: check });
+          }
+        }
       } catch (e) { toast('error', `JRE ${major} 安装失败`, String(e)); }
+      finally { S.adoptiumInstalling = null; renderTopbar(); }
       break;
     }
     case 'flight-disable-mod': {
@@ -5178,7 +5225,9 @@ window.addEventListener('resize', () => {
 // ── Live Rust Backend Events (Log Stream, Crash Exit, Smooth Drop Fade) ──────
 async function setupListeners() {
   await listen('launch-log', ({ payload }) => {
-    S.runningPid = payload.pid;
+    if (payload.pid > 0 && !exitedPids.has(payload.pid)) {
+      S.runningPid = payload.pid;
+    }
     S.launchLogs.push(...(payload.lines || []));
     if (S.launchLogs.length > 3000) S.launchLogs.splice(0, S.launchLogs.length - 3000);
     if (S.page === 'logs') {
@@ -5188,7 +5237,9 @@ async function setupListeners() {
         if (S.logAutoScroll !== false) box.scrollTop = box.scrollHeight;
       }
       const sub = document.getElementById('log-count-sub');
-      if (sub) sub.textContent = `共 ${S.launchLogs.length} 行 · 进程运行中 (PID ${S.runningPid})`;
+      if (sub) sub.textContent = `共 ${S.launchLogs.length} 行 · ${S.runningPid ? `进程运行中 (PID ${S.runningPid})` : (S.launching ? '正在准备启动与补全文件...' : '等待启动实例')}`;
+      const pidEl = document.getElementById('log-pid-badge');
+      if (pidEl) pidEl.textContent = S.runningPid ? `PID ${S.runningPid}` : (S.launching ? 'PREPARING' : 'IDLE');
     }
   });
   await listen('config-updated', ({ payload }) => {
@@ -5260,8 +5311,11 @@ async function setupListeners() {
     }
   });
   await listen('launch-exit', ({ payload }) => {
-    S.runningPid = null;
-    S.livePerf = null;
+    if (payload.pid) exitedPids.add(payload.pid);
+    if (!payload.pid || !S.runningPid || S.runningPid === payload.pid) {
+      S.runningPid = null;
+      S.livePerf = null;
+    }
     if (payload.was_killed) {
       S.statusText = '已强制终止游戏进程';
     } else if (payload.exit_code !== 0) {
@@ -5271,6 +5325,12 @@ async function setupListeners() {
     } else {
       S.statusText = '准备就绪';
       toast('info', '游戏已正常退出', `本次游玩 ${payload.elapsed_secs} 秒`);
+    }
+    if (S.page === 'logs') {
+      const sub = document.getElementById('log-count-sub');
+      if (sub) sub.textContent = `共 ${S.launchLogs.length} 行 · ${S.runningPid ? `进程运行中 (PID ${S.runningPid})` : '已退出'}`;
+      const pidEl = document.getElementById('log-pid-badge');
+      if (pidEl) pidEl.textContent = S.runningPid ? `PID ${S.runningPid}` : 'IDLE';
     }
     renderTopbar();
     renderRightDrawer(false);

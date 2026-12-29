@@ -559,15 +559,28 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
 
     let natives_dir = child_dir.join("natives-rs");
     let _ = fs::create_dir_all(&natives_dir);
+    for sub in ["java", "jna", "lwjgl", "netty"] {
+        let _ = fs::create_dir_all(natives_dir.join(sub));
+    }
 
     let libraries_dir = req.minecraft_dir.join("libraries");
     let mut cp_entries: Vec<PathBuf> = Vec::new();
     let mut seen_cp: HashSet<String> = HashSet::new();
+    let mut seen_coords: HashSet<String> = HashSet::new();
 
     for source in [Some(&child_json), parent_json.as_ref()].into_iter().flatten() {
         if let Some(libs) = source.get("libraries").and_then(|v| v.as_array()) {
             for lib in libs {
                 if !rules_allow_windows(lib) { continue; }
+                let coord_key = lib
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .and_then(maven_coord_key);
+                if let Some(ref ck) = coord_key {
+                    if !seen_coords.insert(ck.clone()) {
+                        continue;
+                    }
+                }
                 if let Some(path) = resolve_library_path(&libraries_dir, lib) {
                     if path.is_file() {
                         let key = path.to_string_lossy().to_ascii_lowercase();
@@ -636,7 +649,7 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     args.extend(extra_auth_args);
     args.push(format!("-Djava.library.path={}", natives_dir.display()));
     args.push("-Dminecraft.launcher.brand=TsuruLauncherRS".into());
-    args.push("-Dminecraft.launcher.version=2.0.0".into());
+    args.push("-Dminecraft.launcher.version=2.0.1".into());
 
     for tok in split_shell_args(&req.extra_jvm_args) {
         args.push(tok);
@@ -822,12 +835,20 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     let _ = fs::create_dir_all(&log_dir);
     let log_file_path = log_dir.join("latest_launch_rs.log");
     let _ = fs::write(&log_file_path, format!("{}\n[CMD] {}\n", initial_logs.join("\n"), command_preview));
+    let log_writer: Arc<Mutex<Option<std::io::BufWriter<fs::File>>>> = Arc::new(Mutex::new(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&log_file_path)
+            .ok()
+            .map(std::io::BufWriter::new),
+    ));
 
     let log_buffer = Arc::new(Mutex::new(LiveProcessBuffer::default()));
 
     let stdout_task = child.stdout.take().map(|stdout| {
         let buf = Arc::clone(&log_buffer);
-        let lf = log_file_path.clone();
+        let lw = Arc::clone(&log_writer);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stdout);
             let mut raw = Vec::with_capacity(512);
@@ -841,8 +862,11 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
                 let line = String::from_utf8_lossy(&raw).into_owned();
                 raw.clear();
                 let stamped = format!("[{}] {}", chrono::Local::now().format("%H:%M:%S"), line);
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&lf) {
-                    let _ = writeln!(f, "{}", stamped);
+                if let Ok(mut wg) = lw.lock() {
+                    if let Some(w) = wg.as_mut() {
+                        let _ = writeln!(w, "{}", stamped);
+                        let _ = w.flush();
+                    }
                 }
                 if let Ok(mut guard) = buf.lock() {
                     guard.push_line(stamped);
@@ -852,7 +876,7 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
     });
     let stderr_task = child.stderr.take().map(|stderr| {
         let buf = Arc::clone(&log_buffer);
-        let lf = log_file_path.clone();
+        let lw = Arc::clone(&log_writer);
         tokio::spawn(async move {
             let mut reader = BufReader::new(stderr);
             let mut raw = Vec::with_capacity(512);
@@ -866,8 +890,11 @@ pub async fn launch_instance(req: LaunchRequest) -> Result<LaunchOutcome, String
                 let line = String::from_utf8_lossy(&raw).into_owned();
                 raw.clear();
                 let stamped = format!("[{}] [ERROR] {}", chrono::Local::now().format("%H:%M:%S"), line);
-                if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&lf) {
-                    let _ = writeln!(f, "{}", stamped);
+                if let Ok(mut wg) = lw.lock() {
+                    if let Some(w) = wg.as_mut() {
+                        let _ = writeln!(w, "{}", stamped);
+                        let _ = w.flush();
+                    }
                 }
                 if let Ok(mut guard) = buf.lock() {
                     guard.push_line(stamped);
@@ -946,6 +973,24 @@ fn extract_allowed_arg_strings(entry: &Value) -> Vec<String> {
     }
 }
 
+fn maven_coord_key(name: &str) -> Option<String> {
+    let parts: Vec<&str> = name.split(':').collect();
+    if parts.len() < 3 {
+        return None;
+    }
+    let group = parts[0].trim().to_ascii_lowercase();
+    let artifact = parts[1].trim().to_ascii_lowercase();
+    let classifier = parts
+        .get(3)
+        .map(|c| c.split('@').next().unwrap_or(c).trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if classifier.is_empty() {
+        Some(format!("{}:{}", group, artifact))
+    } else {
+        Some(format!("{}:{}:{}", group, artifact, classifier))
+    }
+}
+
 fn resolve_library_path(libraries_dir: &Path, lib: &Value) -> Option<PathBuf> {
     if let Some(rel) = lib.get("downloads").and_then(|d| d.get("artifact")).and_then(|a| a.get("path")).and_then(|p| p.as_str()) {
         return Some(libraries_dir.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR)));
@@ -1014,11 +1059,13 @@ fn expand_vars(
         .replace("${auth_uuid}", uuid)
         .replace("${auth_access_token}", access_token)
         .replace("${user_type}", user_type)
+        .replace("${clientid}", "0")
+        .replace("${auth_xuid}", "0")
         .replace("${version_type}", "TsuruLauncherRS")
         .replace("${user_properties}", "{}")
         .replace("${natives_directory}", &natives_dir.to_string_lossy())
         .replace("${launcher_name}", "TsuruLauncherRS")
-        .replace("${launcher_version}", "2.0.0")
+        .replace("${launcher_version}", "2.0.1")
         .replace("${classpath}", classpath)
         .replace("${library_directory}", &libraries_dir.to_string_lossy())
         .replace("${classpath_separator}", ";")
@@ -1043,5 +1090,17 @@ mod tests {
     fn split_host_port_extracts_defaults_and_custom_ports() {
         assert_eq!(split_host_port("mc.hypixel.net"), ("mc.hypixel.net".into(), "25565".into()));
         assert_eq!(split_host_port("play.example.com:25566"), ("play.example.com".into(), "25566".into()));
+    }
+
+    #[test]
+    fn maven_coord_key_dedups_different_versions_keeps_classifiers() {
+        assert_eq!(
+            maven_coord_key("com.google.guava:guava:33.6.0-jre"),
+            maven_coord_key("com.google.guava:guava:33.8.0-jre")
+        );
+        assert_ne!(
+            maven_coord_key("com.mojang:jtracy:1.14.42"),
+            maven_coord_key("com.mojang:jtracy:1.14.42:natives-windows")
+        );
     }
 }

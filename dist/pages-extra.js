@@ -869,7 +869,7 @@ export function renderLaunchLog(S) {
           <span class="log-dots"><i style="background:#EF4444"></i><i style="background:#F59E0B"></i><i style="background:#22C55E"></i></span>
           <span class="mono">latest_launch_rs.log</span>
         </div>
-        <span class="mono">${S.runningPid ? `PID ${S.runningPid}` : 'IDLE'}</span>
+        <span id="log-pid-badge" class="mono">${S.runningPid ? `PID ${S.runningPid}` : (S.launching ? 'PREPARING' : 'IDLE')}</span>
       </div>
       <div id="live-log-box" class="mono flex-1" style="padding:12px 16px;overflow-y:auto;font-size:12px;line-height:1.65;user-select:text">
         ${renderLaunchLogLines(S)}

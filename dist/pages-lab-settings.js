@@ -1234,7 +1234,7 @@ export function renderSettings(S) {
         <div class="settings-row col" style="align-items:stretch;gap:10px">
           <div class="row-between" style="flex-wrap:wrap;gap:8px">
             <div>
-              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.0（Rust + Tauri v2）</div>
+              <div style="font-size:14px;font-weight:600">Tsuru Launcher v2.0.1（Rust + Tauri v2）</div>
               <div style="font-size:12px;color:var(--t3)">${S.updateResult ? (S.updateResult.is_newer ? `发现新版本 ${esc(S.updateResult.latest_tag)}${S.updateResult.asset_size_bytes ? ` · ${(S.updateResult.asset_size_bytes / (1024 * 1024)).toFixed(2)} MB` : ''}` : `已是最新版本 (${esc(S.updateResult.latest_tag)})`) : '通过 GitHub Releases SemVer 检测更新，支持 SHA-256 校验一键热更'}</div>
             </div>
             <div class="row" style="flex-wrap:wrap">
