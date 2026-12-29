@@ -90,7 +90,7 @@ const S = {
 
   accountDropdownOpen: false,
   notifOpen: false,
-  notifications: ['Tsuru Launcher v2.0.3 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
+  notifications: ['Tsuru Launcher v2.0.4 (Rust + Tauri v2) 引擎已就绪 — 真实 iOS 26 毛玻璃与 120fps GPU 弹簧动效同步开启'],
   unreadNotifs: true,
   paletteOpen: false,
   paletteQuery: '',
@@ -487,7 +487,7 @@ function renderTopbar() {
     <div class="brand-group" data-tauri-drag-region>
       <span style="color:var(--accent);display:flex">${icon('logo', 19)}</span>
       <span class="brand-name">Tsuru Launcher</span>
-      <span class="badge-accent">v2.0.3</span>
+      <span class="badge-accent">v2.0.4</span>
       <div class="history-pill">
         <button class="chrome-btn ${canBack ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-back" title="后退 (Alt+←)">${icon('arrowLeft', 13)}</button>
         <button class="chrome-btn ${canFwd ? '' : 'disabled'}" style="width:26px;height:24px" data-act="nav-fwd" title="前进 (Alt+→)">${icon('arrowRight', 13)}</button>
@@ -1055,16 +1055,42 @@ function renderModalBody(m) {
   if (m.type === 'install-picker') {
     const valid = S.instances.filter((i) => !i.is_broken);
     const isModpack = m.kind === 'modpack';
+    const gvs = Array.isArray(m.gameVersions) ? m.gameVersions : [];
+    const lds = Array.isArray(m.loaders) ? m.loaders : [];
+    const gvSummary = formatSupportedMcRange(gvs);
+    const modLoaders = lds.filter((l) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(String(l).toLowerCase()));
+    const ranked = valid
+      .map((i) => ({ inst: i, compat: checkResourceCompat(i, m.kind, gvs, lds) }))
+      .sort((a, b) => (a.compat.rank - b.compat.rank));
+    const selEntry = ranked.find((x) => x.inst.id === m.instanceId) || ranked[0] || null;
+    const selCompat = selEntry?.compat || { ok: true, severity: 'ok', badge: '', reason: '' };
     return `<div class="col" style="gap:12px">
       <div class="row-between"><b style="font-size:16px">安装资源：${esc(trunc(m.title, 26))}</b><button class="chrome-btn" data-act="close-modal">${icon('close', 14)}</button></div>
-      <div style="font-size:12px;color:var(--t3)">文件：${esc(m.filename)}</div>
+      <div class="col" style="gap:5px">
+        <div style="font-size:12px;color:var(--t3)">文件：${esc(m.filename)}</div>
+        ${!isModpack && (gvSummary || modLoaders.length) ? `<div class="row" style="flex-wrap:wrap;gap:5px">
+          ${gvSummary ? `<span class="badge-neutral">支持版本：${esc(gvSummary)}</span>` : ''}
+          ${m.kind === 'mod' && modLoaders.length ? modLoaders.map((l) => `<span class="badge-accent">${esc(l)}</span>`).join('') : ''}
+        </div>` : ''}
+      </div>
       ${isModpack ? `<div class="inset-card" style="padding:10px 12px;font-size:12px;color:var(--t2)">点击「导入为新实例」将自动下载 .mrpack 并创建独立整合包实例与对应加载器。</div>` : `
         <div class="col" style="gap:6px;max-height:220px;overflow-y:auto">
-          ${valid.length ? valid.map((i) => `<button class="java-row-card ${m.instanceId === i.id ? 'active' : ''}" data-act="picker-sel-inst" data-id="${esc(i.id)}">
-            <b style="color:${m.instanceId === i.id ? 'var(--accent)' : 'var(--t1)'}">${esc(i.id)}</b>
-            <span class="badge-neutral">${esc(i.loader)} · ${esc(i.mc_version)}</span>
-          </button>`).join('') : '<div class="inset-card" style="padding:14px;font-size:12px;color:var(--t3)">暂无可用本地实例，可选择仅下载文件或先在下载页创建实例。</div>'}
-        </div>`}
+          ${ranked.length ? ranked.map(({ inst: i, compat }) => {
+            const active = m.instanceId === i.id;
+            const badgeCls = compat.severity === 'mismatch' ? 'badge-danger' : compat.severity === 'warn' ? 'badge-warn' : 'badge-accent';
+            return `<button class="java-row-card ${active ? 'active' : ''}" data-act="picker-sel-inst" data-id="${esc(i.id)}">
+              <div class="row flex-1 truncate" style="gap:7px">
+                <b class="truncate" style="color:${active ? 'var(--accent)' : 'var(--t1)'}">${esc(i.id)}</b>
+                ${compat.badge ? `<span class="${badgeCls}">${esc(compat.badge)}</span>` : ''}
+              </div>
+              <span class="badge-neutral">${esc(i.loader)} · ${esc(i.mc_version)}</span>
+            </button>`;
+          }).join('') : '<div class="inset-card" style="padding:14px;font-size:12px;color:var(--t3)">暂无可用本地实例，可选择仅下载文件或先在下载页创建实例。</div>'}
+        </div>
+        ${selEntry && selCompat.severity !== 'ok' ? `<div class="inset-card row" style="padding:10px 12px;gap:9px;align-items:flex-start;border-color:${selCompat.severity === 'mismatch' ? 'color-mix(in srgb, var(--danger) 48%, transparent)' : 'color-mix(in srgb, var(--warning) 48%, transparent)'};background:${selCompat.severity === 'mismatch' ? 'color-mix(in srgb, var(--danger) 10%, transparent)' : 'var(--warning-bg)'}">
+          <span style="color:${selCompat.severity === 'mismatch' ? 'var(--danger)' : 'var(--warning)'};display:flex;margin-top:1px">${icon('alert', 16)}</span>
+          <div style="font-size:12px;line-height:1.5;color:var(--t1)"><b>${selCompat.severity === 'mismatch' ? '版本/平台不匹配警告' : '版本近似提醒'}</b>：${esc(selCompat.reason)}</div>
+        </div>` : ''}`}
       ${!isModpack && (m.deps || []).length ? `
         <div class="col" style="gap:7px">
           <div class="row-between">
@@ -1085,7 +1111,7 @@ function renderModalBody(m) {
         </div>` : ''}
       <div class="row" style="justify-content:flex-end">
         <button class="btn-ghost" data-act="confirm-mod-install" data-to-inst="0">仅下载文件</button>
-        <button class="btn-primary" data-act="confirm-mod-install" data-to-inst="1" ${!isModpack && !valid.length ? 'disabled' : ''}>${isModpack ? '导入为新实例' : '安装到所选实例'}</button>
+        <button class="${!isModpack && selCompat.severity === 'mismatch' ? 'btn-danger' : 'btn-primary'}" data-act="confirm-mod-install" data-to-inst="1" ${!isModpack && !valid.length ? 'disabled' : ''}>${isModpack ? '导入为新实例' : selCompat.severity === 'mismatch' ? '仍要安装（版本不匹配）' : '安装到所选实例'}</button>
       </div>
     </div>`;
   }
@@ -3139,13 +3165,27 @@ document.addEventListener('click', async (ev) => {
       const dlUrl = ver?.primary_file_url || ver?.primary_url || '';
       if (!ver || !dlUrl) return toast('warn', '该版本缺少可下载文件');
       const deps = ver.required_dep_ids || [];
-      const instId = S.cfg.selected_version || S.instances.find((i) => !i.is_broken)?.id || '';
+      const gameVersions = Array.isArray(ver.game_versions) ? ver.game_versions : [];
+      const loaders = Array.isArray(ver.loaders) ? ver.loaders : [];
+      const validInsts = S.instances.filter((i) => !i.is_broken);
+      const curSel = validInsts.find((i) => i.id === S.cfg.selected_version);
+      let instId = curSel?.id || validInsts[0]?.id || '';
+      // Prefer a compatible local instance by default if the currently selected instance mismatches!
+      if (S.resourceKind !== 'modpack' && validInsts.length) {
+        const curOk = curSel && checkResourceCompat(curSel, S.resourceKind, gameVersions, loaders).ok;
+        if (!curOk) {
+          const best = validInsts.find((i) => checkResourceCompat(i, S.resourceKind, gameVersions, loaders).ok);
+          if (best) instId = best.id;
+        }
+      }
       openModal({
         type: 'install-picker',
         title: S.detailProject?.title || ver.name,
         fileUrl: dlUrl,
         filename: ver.primary_filename || 'mod.jar',
         kind: S.resourceKind,
+        gameVersions,
+        loaders,
         deps,
         resolvedDeps: [],
         selectedDepRefs: [...deps],
@@ -4801,6 +4841,75 @@ async function pingAllFavoriteServers() {
   if (S.modal?.type === 'servers') updateModalBody();
 }
 
+function formatSupportedMcRange(gameVersions) {
+  if (!Array.isArray(gameVersions) || !gameVersions.length) return '';
+  if (gameVersions.length <= 3) return gameVersions.join(' / ');
+  return `${gameVersions[0]} ~ ${gameVersions[gameVersions.length - 1]} (${gameVersions.length} 个版本)`;
+}
+
+function mcMinorKey(v) {
+  const m = String(v || '').trim().toLowerCase().match(/^(\d+\.\d+)/);
+  return m ? m[1] : '';
+}
+
+function checkResourceCompat(inst, kind, gameVersions, loaders) {
+  if (!inst || kind === 'modpack') return { ok: true, severity: 'ok', rank: 0, badge: '', reason: '' };
+  const instMc = String(inst.mc_version || '').trim().toLowerCase();
+  const instLoader = String(inst.loader || 'Vanilla').trim().toLowerCase();
+  const gvList = Array.isArray(gameVersions) ? gameVersions.map((x) => String(x).trim()) : [];
+  const gvLow = gvList.map((x) => x.toLowerCase());
+  const ldLow = (Array.isArray(loaders) ? loaders : []).map((x) => String(x).trim().toLowerCase());
+  const modLoaders = ldLow.filter((l) => ['fabric', 'forge', 'neoforge', 'quilt'].includes(l));
+
+  // 1. Loader check (only for Mods declaring mod loaders)
+  let loaderMismatch = false;
+  if (kind === 'mod' && modLoaders.length > 0) {
+    if (!modLoaders.includes(instLoader)) {
+      loaderMismatch = true;
+    }
+  }
+
+  // 2. Minecraft version check (for ALL resource kinds: Mod / ResourcePack / Shader / Datapack)
+  let mcState = 'exact';
+  if (gvLow.length > 0 && instMc) {
+    if (gvLow.includes(instMc)) {
+      mcState = 'exact';
+    } else {
+      const minor = mcMinorKey(instMc);
+      const near = minor && gvLow.some((v) => mcMinorKey(v) === minor);
+      mcState = near && kind !== 'mod' ? 'near' : 'mismatch';
+    }
+  }
+
+  const rangeText = formatSupportedMcRange(gvList);
+  if (loaderMismatch && mcState === 'mismatch') {
+    return {
+      ok: false, severity: 'mismatch', rank: 3, badge: '版本与加载器不匹配',
+      reason: `所选实例「${inst.id}」(${inst.loader} · ${inst.mc_version}) 既不在该模组支持的加载器 (${modLoaders.join('/')}) 内，也不在声明的 MC 版本 (${rangeText}) 内。`,
+    };
+  }
+  if (mcState === 'mismatch') {
+    const kindLabel = kind === 'resourcepack' ? '资源包' : kind === 'shader' ? '光影' : kind === 'datapack' ? '数据包' : '模组';
+    return {
+      ok: false, severity: 'mismatch', rank: 2, badge: '版本不匹配',
+      reason: `所选实例「${inst.id}」(MC ${inst.mc_version}) 不在该${kindLabel}声明的支持版本（${rangeText}）范围内，安装后游戏可能无法识别、材质错乱或启动报错。`,
+    };
+  }
+  if (loaderMismatch) {
+    return {
+      ok: false, severity: 'mismatch', rank: 2, badge: '加载器不匹配',
+      reason: `所选实例「${inst.id}」为 ${inst.loader}，而该模组仅支持 ${modLoaders.join(' / ')} 加载器。`,
+    };
+  }
+  if (mcState === 'near') {
+    return {
+      ok: true, severity: 'warn', rank: 1, badge: '近似版本',
+      reason: `所选实例为 MC ${inst.mc_version}，与该资源声明的版本（${rangeText}）同属大版本系列但非精确匹配，通常可用，若异常请更换精确版本。`,
+    };
+  }
+  return { ok: true, severity: 'ok', rank: 0, badge: gvLow.length ? '兼容' : '', reason: '' };
+}
+
 function isCancelError(err) {
   return String(err || '').includes('下载已取消');
 }
@@ -5527,6 +5636,11 @@ async function setupListeners() {
       t.detail = `已下载 ${mbGot} MB${mbTot}${spd ? ` · ${spd}` : ''}`;
     }
     const pct = Math.round((t.progress || 0) * 100);
+    if (t.retryType === 'launch' && S.launching) {
+      S.statusText = `正在补全核心文件 (${pct}%)，完成后自动启动...`;
+      const stTop = document.querySelector('.topbar-status');
+      if (stTop) stTop.textContent = S.statusText;
+    }
     // In-place 60fps DOM update on Download Queue page (zero full-page flicker!)
     if (S.page === 'downloads') {
       const fill = document.getElementById(`dl-fill-${t.id}`);

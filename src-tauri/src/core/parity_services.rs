@@ -926,56 +926,117 @@ pub fn export_instance_mrpack(
     Ok(count)
 }
 
-/// Translates English resource description to Simplified Chinese via chunked MyMemory calls (filters rate-limit warnings).
+fn is_non_translatable_md_line(line: &str) -> bool {
+    let t = line.trim();
+    if t.is_empty() {
+        return true;
+    }
+    if t.starts_with("<!--")
+        || t.starts_with("<img")
+        || t.starts_with("</")
+        || t.starts_with("<center")
+        || t.starts_with("<p")
+        || t.starts_with("<br")
+        || t.starts_with("![")
+        || t.starts_with("[![")
+        || t.starts_with("```")
+        || t.starts_with("---")
+        || t.starts_with("***")
+        || t.starts_with("___")
+    {
+        return true;
+    }
+    // Pure URL line
+    (t.starts_with("http://") || t.starts_with("https://")) && !t.contains(' ')
+}
+
+/// Translates English resource description to Simplified Chinese via chunked MyMemory calls,
+/// preserving Markdown badges / HTML images / comments verbatim so URLs & syntax never get corrupted!
 pub async fn translate_to_zh(text: &str) -> Result<String, String> {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return Err("简介为空".into());
     }
     let client = build_http_client();
-    let mut chunks: Vec<String> = Vec::new();
+
+    enum Segment {
+        Passthrough(String),
+        Translate(String),
+    }
+
+    let mut segments: Vec<Segment> = Vec::new();
     let mut current = String::new();
-    for line in trimmed.lines() {
-        if current.chars().count() + line.chars().count() > 420 && !current.is_empty() {
-            chunks.push(std::mem::take(&mut current));
-            if chunks.len() >= 4 {
-                break;
+    let mut tx_chunks = 0usize;
+    let mut in_code_fence = false;
+
+    let flush_current = |cur: &mut String, segs: &mut Vec<Segment>, cnt: &mut usize| {
+        if !cur.is_empty() {
+            if *cnt < 6 {
+                segs.push(Segment::Translate(std::mem::take(cur)));
+                *cnt += 1;
+            } else {
+                segs.push(Segment::Passthrough(std::mem::take(cur)));
             }
+        }
+    };
+
+    for line in trimmed.lines() {
+        let lt = line.trim();
+        if lt.starts_with("```") {
+            flush_current(&mut current, &mut segments, &mut tx_chunks);
+            in_code_fence = !in_code_fence;
+            segments.push(Segment::Passthrough(line.to_string()));
+            continue;
+        }
+        if in_code_fence || is_non_translatable_md_line(line) {
+            flush_current(&mut current, &mut segments, &mut tx_chunks);
+            segments.push(Segment::Passthrough(line.to_string()));
+            continue;
+        }
+        if current.chars().count() + line.chars().count() > 420 && !current.is_empty() {
+            flush_current(&mut current, &mut segments, &mut tx_chunks);
         }
         if !current.is_empty() {
             current.push('\n');
         }
         current.push_str(&line.chars().take(420).collect::<String>());
     }
-    if !current.is_empty() && chunks.len() < 4 {
-        chunks.push(current);
-    }
+    flush_current(&mut current, &mut segments, &mut tx_chunks);
 
-    let mut out = Vec::new();
-    for c in chunks {
-        let resp = client
-            .get("https://api.mymemory.translated.net/get")
-            .query(&[("q", c.as_str()), ("langpair", "en|zh-CN")])
-            .send()
-            .await
-            .map_err(|e| format!("翻译请求失败: {}", e))?;
-        if !resp.status().is_success() {
-            return Err(format!("翻译接口 HTTP {}", resp.status().as_u16()));
-        }
-        let v: Value = resp.json().await.map_err(|e| e.to_string())?;
-        let translated = v
-            .get("responseData")
-            .and_then(|d| d.get("translatedText"))
-            .and_then(|s| s.as_str())
-            .unwrap_or("");
-        if translated.contains("MYMEMORY WARNING") {
-            return Err("公共翻译额度已达上限，请稍后再试".into());
-        }
-        if !translated.is_empty() {
-            out.push(translated.to_string());
+    let mut out = Vec::with_capacity(segments.len());
+    let mut any_translated = false;
+    for seg in segments {
+        match seg {
+            Segment::Passthrough(raw) => out.push(raw),
+            Segment::Translate(c) => {
+                let resp = client
+                    .get("https://api.mymemory.translated.net/get")
+                    .query(&[("q", c.as_str()), ("langpair", "en|zh-CN")])
+                    .send()
+                    .await
+                    .map_err(|e| format!("翻译请求失败: {}", e))?;
+                if !resp.status().is_success() {
+                    return Err(format!("翻译接口 HTTP {}", resp.status().as_u16()));
+                }
+                let v: Value = resp.json().await.map_err(|e| e.to_string())?;
+                let translated = v
+                    .get("responseData")
+                    .and_then(|d| d.get("translatedText"))
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("");
+                if translated.contains("MYMEMORY WARNING") {
+                    return Err("公共翻译额度已达上限，请稍后再试".into());
+                }
+                if !translated.is_empty() {
+                    any_translated = true;
+                    out.push(translated.to_string());
+                } else {
+                    out.push(c);
+                }
+            }
         }
     }
-    if out.is_empty() {
+    if !any_translated && out.is_empty() {
         Err("翻译结果为空".into())
     } else {
         Ok(out.join("\n"))

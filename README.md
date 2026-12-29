@@ -30,7 +30,7 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 | **技术栈** | C# / .NET 8 / WPF / WPF-UI | **Rust + Tauri v2 + 原生 GPU WebView2** |
 | **运行依赖** | Windows 10+ & .NET 8 桌面运行时 | **免 .NET 运行时，安装包仅 ~5.4 MB**（复用系统 WebView2） |
 | **配置文件** | `%APPDATA%\TsuruLauncher\config.json` | `%APPDATA%\TsuruLauncher\config-rs.json`（独立存储，首次自动平滑迁移） |
-| **最新版本** | `v1.2.0` | **`v2.0.3`（Rust 旗舰稳定版）** |
+| **最新版本** | `v1.2.0` | **`v2.0.4`（Rust 旗舰稳定版）** |
 | **适合人群** | 习惯经典原生 WPF 渲染与桌面安装向导 | 追求极致轻量单文件、真 GPU 实时高斯模糊与 120fps 弹簧动效 |
 
 ---
@@ -134,8 +134,8 @@ Windows 10+ · Rust · Tauri v2 · iOS 26 Liquid Glass · GPL-3.0
 
 | 文件 | 说明 |
 |------|------|
-| `Tsuru-Launcher-Rust-Setup-v2.0.3.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
-| `Tsuru-Rust-v2.0.3.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
+| `Tsuru-Launcher-Rust-Setup-v2.0.4.exe` | **安装版（推荐）**：仅 ~6 MB，自带安装向导、`WebView2Loader.dll`、开始菜单/桌面快捷方式与干净卸载，免 .NET 运行时 |
+| `Tsuru-Rust-v2.0.4.zip` | **便携压缩包**：内含 `TsuruLauncher.exe` 与 `WebView2Loader.dll`，整包解压后双击即用，不写注册表 |
 | `SHA256SUMS.txt` | 发布产物 SHA-256 校验值 |
 
 **运行要求**：Windows 10 / 11（64 位），系统自带 Microsoft Edge WebView2 运行时（Windows 11 已预装；Windows 10 若缺失可从 [Microsoft 官网](https://developer.microsoft.com/microsoft-edge/webview2/) 安装）。
@@ -200,6 +200,11 @@ TsuruLauncher-Rust/
 ```
 
 ## 版本历史
+
+### v2.0.4 — 32 路滑动窗口防卡死补全 + Markdown 嵌套徽章修复 + 安装弹窗版本兼容校验
+- **彻底解决启动前核心补全卡在 `48/424`、`72/424` 停滞问题**：将 `mojang.rs` 锁步 `chunks(24)` 批次屏障重构为 `tokio::task::JoinSet` 32 路滑动窗口并发，配备 6s 建连 / 9s 读超时 / 12s 单节点硬超时、BMCLAPI 双节点快切与 10 连败自适应熔断切官方 CDN、250ms 实时跳动进度与准确总体积统计，单个慢节点不再拖垮整批下载。
+- **修复 Modrinth 详情顶部 `@@LNK_0@@` 占位符泄漏**：`renderMarkdown` 改用 Unicode 私有区哨兵 + 多轮嵌套还原，彻底修复 `[![badge](img)](url)`、HTML 注释与 `</img>` 渲染问题，翻译管线同步跳过徽章/图片/HTML 原样直通。
+- **资源安装弹窗新增全品类版本与加载器兼容校验**：支持 Mod / 资源包 / 光影 / 数据包，弹窗自动优先选中兼容实例、按兼容度排序并逐行标注 `兼容` / `近似版本` / `版本不匹配`；选中不匹配实例（如 `26.1+` 资源包选中 `1.8.9`）时立刻弹出醒目红色警告并切换按钮为「仍要安装（版本不匹配）」。
 
 ### v2.0.3 — 全链路单任务取消引擎 + EasyTier & 启动核心补全全量接入下载队列
 - **全链路单任务实时取消（`CancelSignal` + `tokio::select!`）**：下载队列每条进行中任务及内联 JRE / EasyTier 进度条均配备 **「取消」** 按钮（清空全部亦会先中止活跃下载），毫秒级中断挂起 HTTP 流与 ZIP 解压并自动清理 `.staging` / `.tsuru.part` 临时文件，取消后支持单任务一键 **「重试」**。

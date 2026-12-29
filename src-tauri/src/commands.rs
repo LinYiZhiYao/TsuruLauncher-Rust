@@ -588,7 +588,7 @@ pub fn clear_disk_cache() -> Result<u64, String> {
 
 #[tauri::command]
 pub async fn check_github_update() -> Result<UpdateCheckResult, String> {
-    loader::check_github_update("v2.0.3").await
+    loader::check_github_update("v2.0.4").await
 }
 
 #[tauri::command]

@@ -890,6 +890,20 @@ body.specular-on .spec-hover::after {
   white-space: nowrap;
   flex-shrink: 0;
 }
+.badge-danger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--danger) 42%, transparent);
+  color: var(--danger);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
 
 /* Inputs, Glass Selects & Vibrant Accent-Fill Sliders */
 .glass-input {
@@ -1721,6 +1735,14 @@ body.monochrome:not(.mode-light) .ios-switch.on::after {
   border-radius: 12px;
   margin: 8px 0;
   border: 1px solid var(--glass-border);
+}
+.md-body a img {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 4px 8px 4px 0;
+  border-radius: 8px;
+  border: none;
+  max-height: 56px;
 }
 .md-body hr {
   border: none;

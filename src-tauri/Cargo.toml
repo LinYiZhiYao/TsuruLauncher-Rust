@@ -1,6 +1,6 @@
 [package]
 name = "tsuru-launcher"
-version = "2.0.3"
+version = "2.0.4"
 edition = "2021"
 description = "Tsuru Launcher — Rust + Tauri v2 iOS 26 Liquid Glass Minecraft Launcher"
 license = "GPL-3.0-or-later"

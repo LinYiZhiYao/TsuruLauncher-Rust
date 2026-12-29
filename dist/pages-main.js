@@ -53,26 +53,31 @@ export function renderMarkdown(md) {
   if (!md) return '<p>暂无详细介绍</p>';
   let src = String(md).replace(/\r\n/g, '\n');
 
-  // Extract fenced code blocks first so inline formatting never touches code
+  // Strip HTML comments & stray closing </img> tags before tokenizing
+  src = src.replace(/<!--[\s\S]*?-->/g, '');
+  src = src.replace(/<\/img\s*>/gi, '');
+
+  // Use Unicode PUA sentinels (zero underscores/asterisks/@) so inline formatting NEVER corrupts tokens!
   const codeBlocks = [];
   src = src.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (_, _lang, code) => {
     const idx = codeBlocks.length;
     codeBlocks.push(`<pre><code>${esc(code.trimEnd())}</code></pre>`);
-    return `@@CODEBLOCK_${idx}@@`;
+    return `\uE000C${idx}\uE001`;
   });
 
-  // Convert simple HTML <img> / <a href> / <br> from Modrinth/CurseForge descriptions cleanly
+  // Convert simple HTML <img> / <a href> / <br> / <hr> from Modrinth/CurseForge descriptions cleanly
   const imgTokens = [];
   src = src.replace(/<img[^>]*src=["']([^"']+)["'][^>]*>/gi, (_, url) => {
     if (!/^https?:\/\//i.test(url)) return '';
     const idx = imgTokens.length;
     imgTokens.push(`<img src="${esc(url)}" loading="lazy" alt="" />`);
-    return `@@IMG_${idx}@@`;
+    return `\uE000I${idx}\uE001`;
   });
   src = src.replace(/<a[^>]*href=["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (_, url, inner) => {
     const label = inner.replace(/<[^>]+>/g, '').trim() || url;
     return `[${label}](${url})`;
   });
+  src = src.replace(/<hr\s*\/?>/gi, '\n---\n');
   src = src.replace(/<br\s*\/?>/gi, '\n');
   src = src.replace(/<\/?(?:p|div|center|span|details|summary|table|thead|tbody|tr|td|th|h[1-6]|ul|ol|li|b|strong|i|em|a)[^>]*>/gi, (tag) => {
     if (/^<\/?(?:p|div|br|tr|h[1-6]|li)/i.test(tag)) return '\n';
@@ -80,28 +85,36 @@ export function renderMarkdown(md) {
   });
 
   const inline = (line) => {
-    let s = esc(line);
+    // Normalize minor spacing that machine translation may inject around Markdown links/images
+    let s = esc(line)
+      .replace(/!\s+\[/g, '![')
+      .replace(/\]\s+\((https?:\/\/[^)\s]+)\)/g, ']($1)');
     const linkTokens = [];
-    // Extract images & links first so underscores in URLs never trigger bold/italic!
+    // 1. Extract Markdown images ![alt](url) -> PUA token
     s = s.replace(/!\[([^\]]*)\]\((https?:\/\/[^)\s]+)\)/g, (_, alt, url) => {
       const idx = linkTokens.length;
       linkTokens.push(`<img src="${url}" alt="${alt}" loading="lazy" />`);
-      return `@@LNK_${idx}@@`;
+      return `\uE000L${idx}\uE001`;
     });
+    // 2. Extract Markdown links [txt](url) (including nested badge links [![alt](img)](url)!)
     s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_, txt, url) => {
       const idx = linkTokens.length;
       linkTokens.push(`<a href="#" data-act="open-url" data-url="${url}">${txt}</a>`);
-      return `@@LNK_${idx}@@`;
+      return `\uE000L${idx}\uE001`;
     });
-    // Inline code
+    // 3. Inline code
     s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
-    // Bold & italic
+    // 4. Bold & italic
     s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
     s = s.replace(/__([^_]+)__/g, '<strong>$1</strong>');
     s = s.replace(/(^|[^*])\*([^*]+)\*(?!\*)/g, '$1<em>$2</em>');
-    // Restore links & images
-    s = s.replace(/@@LNK_(\d+)@@/g, (_, i) => linkTokens[Number(i)] || '');
-    s = s.replace(/@@IMG_(\d+)@@/g, (_, i) => imgTokens[Number(i)] || '');
+    // 5. Multi-pass restoration so nested tokens (e.g. [![badge](img)](url) & <a><img></a>) expand completely!
+    for (let pass = 0; pass < 4; pass++) {
+      const before = s;
+      s = s.replace(/\uE000L(\d+)\uE001/g, (_, i) => linkTokens[Number(i)] || '');
+      s = s.replace(/\uE000I(\d+)\uE001/g, (_, i) => imgTokens[Number(i)] || '');
+      if (s === before) break;
+    }
     return s;
   };
 
@@ -118,7 +131,7 @@ export function renderMarkdown(md) {
     const line = rawLine.trim();
     if (!line) { closeLists(); continue; }
 
-    const cbMatch = line.match(/^@@CODEBLOCK_(\d+)@@$/);
+    const cbMatch = line.match(/^\uE000C(\d+)\uE001$/);
     if (cbMatch) { closeLists(); out.push(codeBlocks[Number(cbMatch[1])] || ''); continue; }
 
     if (/^[-*_]{3,}$/.test(line)) { closeLists(); out.push('<hr/>'); continue; }
